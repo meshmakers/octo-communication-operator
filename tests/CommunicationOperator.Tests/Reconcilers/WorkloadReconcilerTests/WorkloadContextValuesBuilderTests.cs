@@ -327,6 +327,41 @@ internal class WorkloadContextValuesBuilderTests
     }
 
     [Test]
+    public async Task Build_AssetRepositoryServiceUri_EmitsTopLevelKey()
+    {
+        // AB#9563: the mesh adapter chart renders it as OCTO_ADAPTER__ASSETREPOSITORYSERVICESURI and DeployPipeline@1
+        // then deploys through the CK method Pipeline.Deploy-1.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            AssetRepositoryServiceUri = " https://octo-asset-repo-services.octo.svc.cluster.local:5001/ ",
+        });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!)
+            .Contains("\"assetRepositoryServiceUri\": \"https://octo-asset-repo-services.octo.svc.cluster.local:5001/\"");
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("   ")]
+    [Arguments("octo-asset-repo-services")]
+    [Arguments("ftp://assets.example")]
+    public async Task Build_AssetRepositoryServiceUriUnsetOrInvalid_EmitsNoKey(string? value)
+    {
+        // Unset keeps the REST call of DeployPipeline@1; an invalid value is not projected (the chart would fail the
+        // render of every adapter of the cluster).
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            ReportingServiceUri = "http://octo-reporting.octo.svc.cluster.local",
+            AssetRepositoryServiceUri = value,
+        });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).DoesNotContain("assetRepositoryServiceUri");
+    }
+
+    [Test]
     public async Task Build_LlmGatewayUrl_EmitsTopLevelKey()
     {
         var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions

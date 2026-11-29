@@ -77,6 +77,14 @@ public static class WorkloadContextValuesBuilder
             root["reportingServiceUri"] = options.ReportingServiceUri!;
         }
 
+        // AB#9563 — the asset repository of the cluster: with it the mesh adapter's DeployPipeline@1 deploys through the
+        // CK method Pipeline.Deploy-1 instead of the REST call. Same rule as the gateway below: empty or not an absolute
+        // http(s) URL projects nothing (the chart would refuse the render of every adapter on the cluster).
+        if (IsValidLlmGatewayUrl(options.AssetRepositoryServiceUri))
+        {
+            root["assetRepositoryServiceUri"] = options.AssetRepositoryServiceUri!.Trim();
+        }
+
         // AB#8452 — cluster default of the central-key LLM gateway. Context values are the lowest layer, so a
         // per-adapter ValueOverride (Path llmGatewayUrl) keeps winning; empty projects nothing (fail closed). A value
         // the adapter would refuse (not http(s), user info, query, fragment) is not projected either: set outside the

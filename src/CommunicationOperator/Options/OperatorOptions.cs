@@ -168,6 +168,17 @@ public class OperatorOptions
     public string? ReportingServiceUri { get; set; }
 
     /// <summary>
+    /// Base URI of the asset repository services the adapters reach (AB#9563), e.g.
+    /// <c>https://octo-asset-repo-services.octo.svc.cluster.local:5001/</c>. When set, the operator
+    /// injects it into each workload's Helm values as <c>assetRepositoryServiceUri</c>; the mesh adapter
+    /// chart renders it as <c>OCTO_ADAPTER__ASSETREPOSITORYSERVICESURI</c>, and <c>DeployPipeline@1</c>
+    /// then deploys through the CK method <c>Pipeline.Deploy-1</c>. Empty (the default) projects nothing:
+    /// the node keeps the REST call of the communication controller. A per-adapter ValueOverride (Path
+    /// <c>assetRepositoryServiceUri</c>) still wins, context values being the lowest layer.
+    /// </summary>
+    public string? AssetRepositoryServiceUri { get; set; }
+
+    /// <summary>
     /// Base URL of the AI service's central-key LLM gateway for this cluster (AB#8452). When set, the operator
     /// injects it into each workload's Helm values as <c>llmGatewayUrl</c>, the cluster default the mesh adapter
     /// chart renders as <c>OCTO_ADAPTER__LLMGATEWAYURL</c>. It is the lowest value layer: a per-adapter
