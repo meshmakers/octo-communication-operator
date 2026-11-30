@@ -18,11 +18,11 @@ the actual reason:
 
 1. **Pre-flight via `--dry-run=server`** (`UpgradeInstallDryRunAsync`,
    called before the real install in `WorkloadReconciler.DeployAsync`).
-   Helm renders the manifests and submits them to the apiserver with
-   `dryRun=All` — admission webhooks, OpenAPI schema validation and
-   RBAC all run, but no resources are created. Catches schema errors,
-   Gatekeeper/Kyverno rejections, RBAC issues and invalid
-   annotations in &lt;2s instead of letting the real install burn the
+   Helm renders the manifests and checks them against the cluster; the check reads cluster
+   state (API discovery, `lookup`, existing resources) and creates nothing. It does **not** submit
+   `dryRun=All`, so admission webhooks, OpenAPI schema validation and write RBAC are not exercised;
+   those fail on the real install, which `--rollback-on-failure` reverts. It catches template render
+   errors and conflicts with existing resources in &lt;2s instead of letting the real install burn the
    full rollback-on-failure timeout. Throws `HelmException` with operation tag
    `upgrade --install --dry-run=server {release}` on failure; the real
    install is then skipped entirely.
@@ -283,11 +283,11 @@ Details of every gate: [reconcilers.md](reconcilers.md#helm-workload-reconciliat
 `rbac.scope: cluster` (the default binding shape) nothing has to change — the ClusterRole already
 covers secrets and deployments in every namespace. With `rbac.scope: namespace` the Role is bound in
 the release namespace only, so a **distinct** platform namespace needs its own Role + RoleBinding
-there. A missing grant surfaces on the `--dry-run=server` pre-flight rather than mid-rollout, which
-is what that pre-flight is for.
+there. The pre-flight issues no write requests, so a missing write grant surfaces during the real
+install, which `--rollback-on-failure` reverts.
 
 Tests: `Reconcilers/WorkloadReconcilerTests/PlatformNamespaceTests` (routing, plus the
 tenant-workload cases that pin the one-namespace assumption as *unchanged* for Adapter and
 Application), `…/DeploymentSiteOwnerReferenceTests` (lookup, stamping order, the cross-namespace refusal,
 every best-effort path), the pool cases in `…/AppendClusterSecretsTests`, and the kind end-to-end
-suite below.
+suites in [e2e-kind-tests.md](e2e-kind-tests.md).

@@ -16,7 +16,7 @@ consequences, both easy to get wrong:
   and authorization middleware the attribute makes the request fail with an `InvalidOperationException`
   instead of protecting it. Anyone tempted to "just add `[Authorize]`" to a controller in this repo has to
   bring an authority, an OIDC client and a bearer scheme with it first. Likewise do not add `[ApiVersion]`
-  (see below). Gate a new endpoint by remote address, as `DiagnosticsController` does.
+  (see below). A remote-address check as in `DiagnosticsController` is a network-origin restriction, not an identity check: use it for a pod-local endpoint like that one, and never as the only protection of an endpoint that needs authorization.
 - **`Controller/DiagnosticsController` is therefore restricted by network origin instead.**
   `POST system/v1/diagnostics/reconfigureLogLevel` reconfigures NLog **process-wide** and used to be
   reachable by anything that could open a TCP connection to the pod — any workload in the cluster
@@ -24,8 +24,10 @@ consequences, both easy to get wrong:
   broker credentials, cluster secrets and helm values) or silence them all. It now answers **403** to
   any request whose remote address is not loopback. What remains reachable is `kubectl exec … curl`
   and `kubectl port-forward` (the kubelet proxies that stream *into* the pod's network namespace, so
-  it arrives from `127.0.0.1`) — both gated by Kubernetes RBAC, which is the authorization this
-  process cannot perform but the cluster already does.
+  it arrives from `127.0.0.1`), both gated by Kubernetes RBAC, and any other container of the same pod,
+  because containers of a pod share one loopback interface. Kubernetes RBAC is the authorization this
+  process cannot perform but the cluster already does; co-located containers are part of the trust
+  boundary.
   - It was kept rather than deleted — no caller exists anywhere in the checkout (`octo-cli`'s
     `ReconfigureLogLevel` covers identity / asset-repo / bot / communication-controller / reporting,
     there is no operator service client in `octo-sdk`, and the MCP `reconfigure_log_level` tool goes

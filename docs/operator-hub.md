@@ -51,8 +51,8 @@ is a set-add; the state write is guarded), so a retry racing a reconnect
 replay is harmless.
 
 **Back-off and tenant updates.** On a shared test cluster (2026-11-02) a central
-operator registered the deployment site of the deleted scratch tenant
-a scratch tenant every 30 s for hours — one controller ERROR
+operator registered the deployment site of a deleted scratch tenant
+every 30 s for hours — one controller ERROR
 (`TenantException: Tenant ... does not exist`) per attempt. Cause:
 `DeploymentSiteService.PreUpdateTenantAsync` (controller pre-update event, sent
 when `Delete --disable-features` disables communication) removed the tenant's

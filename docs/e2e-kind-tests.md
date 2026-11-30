@@ -26,7 +26,7 @@ a **real apiserver**. Six tests:
 ```bash
 OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
   dotnet test --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj \
-  -c DebugL --treenode-filter "/*/*/AdapterPoolKindE2ETests/*"
+  -c DebugL -- --treenode-filter "/*/*/AdapterPoolKindE2ETests/*"
 ```
 
 🔴 `--treenode-filter`, **not** `--filter`. Under this repo's Microsoft.Testing.Platform runner
@@ -45,7 +45,7 @@ run on a machine with no cluster would be a lie about what was verified. The con
 `deploymentsites.octo-mesh.meshmakers.io` CRD installed (the `octo-mesh-crds` chart) and
 permission to create namespaces; everything is created in and cleaned up from `octo-deployment-site-e2e` and
 `octo-deployment-site-e2e-platform`.
-Helm is deliberately not in the loop — nothing in this increment changed the helm layer, and a
+Helm is deliberately not in the loop: a
 directly created Deployment carrying the release's `app.kubernetes.io/instance` label is exactly
 the shape the scale path selects on.
 
@@ -62,7 +62,7 @@ first, because the live rule declines to pin a live 0).
 ```bash
 OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
   dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj \
-  -c DebugL --no-build --treenode-filter "/*/*/ScaledWorkloadRedeployKindE2ETests/*"
+  -c DebugL --no-build -- --treenode-filter "/*/*/ScaledWorkloadRedeployKindE2ETests/*"
 ```
 
 - Needs **helm ≥ 4** on PATH as well as the cluster, and skips otherwise: Helm 3 applies client-side,

@@ -368,9 +368,6 @@ followed by the chart repository registration and the `helm upgrade --install` o
 `--rollback-on-failure`; the exact lines differ between releases, so confirm the outcome with
 `helm list` below rather than by matching text.
 
-```
-```
-
 The Application row in the Studio refreshes to `DeploymentState = DEPLOYED`.
 
 #### 7.5 Verify the workload in the cluster

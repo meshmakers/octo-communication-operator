@@ -67,7 +67,7 @@ The SECRET attribute key ring (`ClusterSecrets.SecretEncryptionKeys` / `SecretEn
 
 `BrokerPassword` and `RootCaCertificate` are injected unconditionally instead — independent of `ReceivesClusterSecrets` — because every workload needs the controller command bus and, on private-CA clusters, the same TLS trust anchor the operator itself was given. `BrokerPassword` still renders as a `valueFrom.secretKeyRef` envelope like the gated secrets above; `RootCaCertificate` is the one exception that renders as a plain string at `secrets.rootCa` — the workload chart's own root-CA handling `b64enc`s the value directly and requires a literal, not a `valueFrom` map.
 
-For central deployment, the operator also requires RabbitMQ connectivity for receiving tenant lifecycle events via the DistributedEventHub (configured via `Meshmakers.Octo.Services.Infrastructure`).
+For central deployment the operator creates the broker connection secrets for the workloads from `BrokerHost`, `BrokerUser` and `BrokerPassword`; it receives its deployment-site and workload events over the `/operatorHub` connection, not over RabbitMQ.
 
 ### Operator hub authentication
 
@@ -173,9 +173,9 @@ Run the operator in debug mode
 
 Apply the secret and the deployment site to create a first communication:
 ```bash
-kubectl create ns pool1
-kubectl -n pool1 apply -f ./src/scripts/test-cluster-secret-local.yaml
-kubectl -n pool1 apply -f ./src/scripts/test-cluster-deployment-site-local.yaml
+kubectl create ns octo   # skip if it already exists
+kubectl -n octo apply -f ./src/scripts/test-cluster-secret-local.yaml
+kubectl -n octo apply -f ./src/scripts/test-cluster-deployment-site-local.yaml
 ```
 
 
@@ -183,9 +183,12 @@ kubectl -n pool1 apply -f ./src/scripts/test-cluster-deployment-site-local.yaml
 
 
 # Generate CRD and deployment files
+Run it from the project directory `src/CommunicationOperator`; the output goes to the local `config/` folder.
 ```bash
 dotnet kubeops g op meshmakers-octo-communication-operator ./CommunicationOperator.csproj --out config --clear-out
 ```
+The shipped CRD is the `octo-mesh-crds` chart of `octo-helm-core`
+(`src/octo-mesh-crds/templates/deploymentsites_octo-mesh_meshmakers_io.yaml`); copy the regenerated definition there.
 
 ## Tests
 

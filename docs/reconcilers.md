@@ -226,8 +226,10 @@ a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.De
    secret `sh.helm.release.v1.{release}.v{rev}` via
    `IDeploymentSiteKubernetesGateway.GetSecretCreationTimestampAsync`.
 3. Only when the secret is older than `WorkloadReconciler.StaleHelmLockThreshold` (default
-   10 min — comfortably above helm's 5-min atomic timeout, so a live run on the outgoing pod
-   of a rolling operator upgrade is never robbed of its lock): delete the secret and log a
+   10 min — chosen above helm's default 5-minute per-operation wait, on the assumption that a run on
+   the outgoing pod of a rolling operator upgrade has finished by then; this is an age heuristic, the
+   code does not check for a live helm run, and `--timeout` is not passed, so a longer overlapping run
+   can lose its lock): delete the secret and log a
    warning. Everything is best effort — any failure logs and lets the deploy proceed (and fail
    on the lock exactly as before).
 
