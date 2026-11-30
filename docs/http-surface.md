@@ -12,11 +12,11 @@ nothing else. There is **no `AddAuthentication`, no `AddAuthorization`, no `UseA
 `UseAuthorization`, no token authority and no JWT configuration anywhere in this repository.** Two
 consequences, both easy to get wrong:
 
-- **`[Authorize]` does not gate anything here — it breaks the endpoint.** Without a scheme the
-  attribute makes every request to it fail with `InvalidOperationException: No authenticationScheme
-  was specified, and there was no DefaultChallengeScheme found`. Anyone tempted to "just add
-  `[Authorize]`" to a controller in this repo has to bring an authority, an OIDC client and a bearer
-  scheme with it first.
+- **`[Authorize]` does not gate anything here — it breaks the endpoint.** Without an authentication scheme
+  and authorization middleware the attribute makes the request fail with an `InvalidOperationException`
+  instead of protecting it. Anyone tempted to "just add `[Authorize]`" to a controller in this repo has to
+  bring an authority, an OIDC client and a bearer scheme with it first. Likewise do not add `[ApiVersion]`
+  (see below). Gate a new endpoint by remote address, as `DiagnosticsController` does.
 - **`Controller/DiagnosticsController` is therefore restricted by network origin instead.**
   `POST system/v1/diagnostics/reconfigureLogLevel` reconfigures NLog **process-wide** and used to be
   reachable by anything that could open a TCP connection to the pod — any workload in the cluster

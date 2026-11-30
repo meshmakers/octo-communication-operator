@@ -18,7 +18,7 @@ applies_to: src/CommunicationOperator/Services/**
 
 Either way, the workload-deploy path (`WorkloadDeployedAsync` → `WorkloadReconciler.DeployAsync`) and the deployment site register/unregister round-trip from `DeploymentSiteController.ReconcileAsync` go through the same SignalR client.
 
-The connection is auto-reconnecting via `OperatorHubClient`. Failures from the deployment site manager and workload reconciler are logged but **not propagated** so that one bad event cannot break the hub connection.
+The connection is auto-reconnecting via `OperatorHubClient`. **No exception escapes a hub callback** in `OperatorHubService`: each one logs it, and where the callback has an acknowledgement (`WorkloadDeployedAsync`, `ScaleWorkloadAsync`) the failure is reported in it. An escaped exception would cost the acknowledgement and leave the workload pending at the controller. Each callback has a swallowed-exception test (`Services/OperatorHubServiceTests/`).
 
 ## Deployment-Site Registration Retry Loop
 
@@ -52,7 +52,7 @@ replay is harmless.
 
 **Back-off and tenant updates.** On a shared test cluster (2026-11-02) a central
 operator registered the deployment site of the deleted scratch tenant
-`tmp-billbee-wp4` every 30 s for hours — one controller ERROR
+a scratch tenant every 30 s for hours — one controller ERROR
 (`TenantException: Tenant ... does not exist`) per attempt. Cause:
 `DeploymentSiteService.PreUpdateTenantAsync` (controller pre-update event, sent
 when `Delete --disable-features` disables communication) removed the tenant's

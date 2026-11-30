@@ -10,10 +10,10 @@ The operator can be configured via environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `OPERATOR__AUTOMANAGEDEPLOYMENTSITES` | Auto-create DeploymentSite CRs on tenant creation | `false` |
+| `OPERATOR__AUTOMANAGEDEPLOYMENTSITES` | Auto-create and auto-delete DeploymentSite CRs when the controller broadcasts a deployed or undeployed site | `false` |
 | `OPERATOR__WATCHNAMESPACE` | Restricts the CR watcher to a single namespace. Required when multiple operator instances share one cluster (e.g. edge devices running one operator per target controller) so they don't race on each other's CRs. Leave empty to watch all namespaces. | _(empty — watch all)_ |
 | `OPERATOR__FORCECLASSICWATCH` | Starts the `DeploymentSite` watcher in classic mode (`resourceVersion=0` without bookmarks, served from the API server's watch cache; the cluster refuses bookmarks on a 0/empty resourceVersion) from the first request. The operator switches to this mode on its own, once and with a WARN, when the API server refuses the default watch with `the required storage feature RequestWatchProgress is disabled`; set this only to skip that detour on a cluster known to have the fault. | `false` |
-| `OPERATOR__DEPLOYMENTSITENAMESPACE` | Namespace where auto-created CRs and per-tenant broker secrets live. Helm releases default to the same namespace unless the chart overrides it. | `octo` |
+| `OPERATOR__DEPLOYMENTSITENAMESPACE` | Namespace where auto-created CRs and per-tenant broker secrets live. Helm releases of tenant workloads go to the same namespace; adapter pools go to the platform namespace. | `octo` |
 | `OPERATOR__COMMUNICATIONCONTROLLERURI` | SignalR endpoint of the Communication Controller (`/operatorHub`). Required in central **and** edge mode: without it the operator never registers its deployment sites. | _(required)_ |
 | `OPERATOR__INSTANCEPREFIX` | Instance prefix forwarded to workload pods via the Helm chart values | _(none)_ |
 | `OPERATOR__IMAGEREGISTRY` | Private container registry the cluster pulls workload images from, projected into each workload as `image.privateRegistry`. Leave empty when the cluster pulls from a public registry. | _(none)_ |

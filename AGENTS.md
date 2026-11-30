@@ -16,8 +16,9 @@ releases for mesh Adapters and Applications and talks to the Communication Contr
   by `WorkloadReconciler`.
 - Central mode (`OPERATOR__AUTOMANAGEDEPLOYMENTSITES=true`) auto-creates and deletes the CRs and the broker
   secrets; edge mode (`false`) does not, and several edge operators on one cluster each set
-  `OPERATOR__WATCHNAMESPACE`. `OPERATOR__COMMUNICATIONCONTROLLERURI` is required in **both** modes: the
-  SignalR connection is not gated on `AutoManageDeploymentSites`, only the CR side effect is.
+  `OPERATOR__WATCHNAMESPACE`. `OPERATOR__COMMUNICATIONCONTROLLERURI` is needed in **both** modes
+  (without it the operator runs unconnected and never registers its sites): the SignalR connection is
+  not gated on `AutoManageDeploymentSites`, only the CR side effect is.
 
 ```
 src/CommunicationOperator/   operator host (ASP.NET Core)
@@ -87,26 +88,18 @@ argument is rejected) and put reporter and filter arguments after `--`.
 
 ## Rules
 
-- **Do not add `[Authorize]` or `[ApiVersion]`; gate new HTTP endpoints by remote address.** `Program.cs`
-  registers no authentication scheme and no API-versioning services, so `[Authorize]` does not protect an
-  endpoint, it makes every request fail with `InvalidOperationException: No authenticationScheme was
-  specified`. Copy the loopback check of `DiagnosticsController` (unmap IPv4-mapped IPv6, treat a missing
-  remote address as not loopback). Behind it: `Program.cs:105-108` (no `AddAuthentication`),
-  `Controller/DiagnosticsController.cs:83`, `DiagnosticsControllerTests.cs:86`. Exception: a change that
-  also brings an authority, an OIDC client and a bearer scheme.
 - **Patch objects that Helm also manages only through `IDeploymentSiteKubernetesGateway`, and name the field
   manager.** An unnamed write is recorded as manager `unknown`: Helm's next server-side apply then reports a
   conflict on a field the operator itself wrote, and the diagnosis blames a person who never touched it.
-  Behind it: `Services/DeploymentSiteKubernetesGateway.cs:70` (`FieldManagerName`), `:90`,
-  `ScaledWorkloadRedeployKindE2ETests.cs:288`. Exception: reads, and writes to fields no chart renders
-  (the owner-reference patch at `:172`, `metadata.ownerReferences` only).
-- **Never let an exception escape a SignalR hub callback.** Log it and report it in the acknowledgement; one
-  bad event must not drop the connection that carries every other deployment site. Behind it:
-  `Services/OperatorHubService.cs:510`, `:559`, `WorkloadDeployedAsyncTests.cs:74`,
-  `DeploymentSiteDeployedAsyncTests.cs:41`. Exception: none; `UnRegisterDeploymentSiteAsync` is a soft
-  failure for the same reason.
+  The name exists twice: `Services/DeploymentSiteKubernetesGateway.cs:70` (`FieldManagerName`, used at `:90`)
+  and the literal `Helm/HelmFieldOwnershipConflict.cs:43` that the diagnosis compares against; change both
+  together. Only the opt-in kind test `ScaledWorkloadRedeployKindE2ETests.cs:288` pins the first. Exception:
+  reads, the KubeOps status write on the CR (`Controller/DeploymentSiteController.cs`), and writes to fields
+  no chart renders (the owner-reference patch at `:172`, `metadata.ownerReferences` only).
 - **An adapter pool never receives the shared data-store credentials or the SECRET key ring**, whatever the
   workload entity says. A pool member runs work for tenants other than its owner, and a standing credential
-  to all of them defeats the per-tenant lease. The controller refuses the same on its side; keep both gates.
-  Behind it: `Reconcilers/WorkloadReconciler.cs:1034`, `AppendClusterSecretsTests.cs:210`. Exception: none
-  until a per-tenant CrateDB user exists.
+  to all of them defeats the per-tenant lease. Two gates, one per repository, because either alone is one
+  edit from silence: `Reconcilers/WorkloadReconciler.cs:1034` here and `ReceivesClusterSecrets = workload is
+  not RtAdapterPool && ...` in `octo-communication-controller-services`
+  (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until
+  a per-tenant CrateDB user exists.

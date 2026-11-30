@@ -53,6 +53,10 @@ Two reasons for this exact shape:
 2. **`command: 'custom'` + `--solution`** instead of `command: 'test'` + `projects: ...`. The standard form passes the project glob as positional args, which Microsoft.Testing.Platform rejects on .NET 10 SDK. `--solution` enumerates every test project in the .sln, so adding a new test project to the .sln is the only step needed to wire it into CI.
 
 
+## Code quality
+
+`Nullable=enable`, `TreatWarningsAsErrors=true` and `LangVersion=latestmajor` come from `Directory.Build.props`; the target framework is `net10.0`. Both `CommunicationOperator.csproj` and the test project declare the three configurations `Debug`, `Release` and `DebugL` (DebugL pulls Octo packages from the monorepo cache `../nuget/`); `EnablePreviewFeatures=true` is set on both because KubeOps annotations need it.
+
 ## Testing Conventions
 
 - **Framework**: TUnit (sibling repos use `[Test]` attribute and `Assert.That(...).IsXxx(...)` fluent API). NSubstitute for mocking.

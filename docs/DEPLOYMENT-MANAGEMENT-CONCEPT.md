@@ -14,13 +14,13 @@ background: true
 The Communication Operator should deploy two kinds of tenant-scoped workloads to Kubernetes via Helm:
 
 1. **Adapters** — existing concept (ETL pipeline executors that connect back to the controller via SignalR).
-2. **Applications** — tenant-specific web apps (energy-community, voest-app, maco-app, …).
+2. **Applications** — tenant-specific web apps (my-app, …).
 
 Both are packaged as Helm charts hosted on GitHub Pages (classic HTTP Helm repositories — both **public** Pages sites for releases and **private** Pages sites for dev builds, the latter requiring auth). The chart source is configurable per tenant so dev builds and releases can be served from different repositories.
 
 Out of scope for this concept:
 
-- **System-wide variables** for instance-specific values (URIs, secrets). Tracked separately under `project-octo-mesh-variables.md`; deferred until the base Helm-deploy mechanic is in place.
+- **System-wide variables** for instance-specific values (URIs, secrets). Tracked separately; deferred until the base Helm-deploy mechanic is in place.
 - **External Secret References** (Vault, ESO). Phase 4 / nice-to-have. Initial release uses encrypted-at-rest values in MongoDB.
 
 ## CK Model Changes (`System.Communication`)
@@ -52,7 +52,7 @@ Both move to the Helm chart's `values.yaml` and are no longer first-class CK att
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `ChartName` | string | yes | Chart reference path within the registry, e.g. `voest-app`. |
+| `ChartName` | string | yes | Chart reference path within the registry, e.g. `my-app`. |
 | `ChartVersion` | string | yes | Chart version, e.g. `1.2.3`. Empty means "newest in the repository", resolved by helm at deploy time. That resolution happens only on a deploy somebody triggered — a controller-side reconcile of a stranded `Pending` workload keeps the version already installed, so an unrelated platform event cannot change a running application's version. |
 | `ValuesYaml` | string (large) | no | Full `values.yaml` content. UI offers a code editor + a file-upload. |
 | `Values` | association → `ValueOverride[]` | no | Structured key-path / value list, merged on top of `ValuesYaml`. |
@@ -136,7 +136,7 @@ For every `ValueOverride { IsSecret: true }`:
 2. Operator collects all secret overrides into a single Kubernetes `Secret` named `{releaseName}-octo-secrets`.
 3. Operator rewrites the Helm value at `Path` to a placeholder that the chart resolves via `secretKeyRef` — convention: the chart's value at `Path` must accept either an inline string or `{ valueFrom: { secretKeyRef: { name, key } } }`.
 
-This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because both energy-community / voest / maco charts are ours.
+This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because both energy tenant app charts are ours.
 
 > Phase 4 (with Variables): add a `vault://...` reference syntax so `ValueOverride.Value` can be a pointer instead of an encrypted blob.
 
@@ -276,11 +276,9 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 ## Open Questions / TODOs
 
 - **HelmRepositoryConfiguration scoping** is tenant-scoped per the decision above. When the Variables feature lands, we'll add a system-scope config that tenants can opt into instead of providing their own.
-- **Chart contract for secrets**: every chart we deploy must support `secretKeyRef` for secret-flagged values. Captured separately in `project-helm-chart-secret-contract.md` (memory) — TODO before the Phase-3 E2E test.
+- **Chart contract for secrets**: every chart we deploy must support `secretKeyRef` for secret-flagged values. TODO before the Phase-3 E2E test.
 - **Multiple replicas of the operator**: tracking of `OperatorConnectionManager.GetDeployedDeploymentSites()` is process-local. Pre-existing TODO; not introduced by this refactor.
 
 ## References
 
 - Previous draft of this doc (raw-K8s deployment) was replaced 2026-05-11 to reflect the Helm-based direction.
-- Related memory: `project-octo-mesh-variables.md` (instance-scoped variables, deferred).
-- Related memory: `project-communication-operator-status.md` (E2E passed 2026-05-11).

@@ -101,19 +101,19 @@ chart renders `spec.replicas` from `replicaCount`. So helm wants exactly the fie
 owns, and Helm 4 refuses the apply. Measured on the kind cluster, 2026-09-24:
 
 ```
-$ kubectl -n octo-ab5350 patch deploy ab5350 --type=merge \
+$ kubectl -n octo-demo patch deploy demo --type=merge \
     -p '{"spec":{"replicas":3}}' --field-manager=octo-communication-operator
-$ helm upgrade --install ab5350 ./chart -n octo-ab5350 --rollback-on-failure
+$ helm upgrade --install demo ./chart -n octo-demo --rollback-on-failure
 level=WARN msg="upgrade failed" error="… Apply failed with 1 conflict: conflict with
   \"octo-communication-operator\" using apps/v1: .spec.replicas"
-level=WARN msg="Rollback \"ab5350\" failed: … conflict with \"octo-communication-operator\" …"
+level=WARN msg="Rollback \"demo\" failed: … conflict with \"octo-communication-operator\" …"
 Error: UPGRADE FAILED: an error occurred while rolling back the release. …
 ```
 
 Same object, pinned at what it is actually running:
 
 ```
-$ helm upgrade --install ab5350 ./chart -n octo-ab5350 --rollback-on-failure --set replicaCount=3
+$ helm upgrade --install demo ./chart -n octo-demo --rollback-on-failure --set replicaCount=3
 STATUS: deployed          # spec.replicas still 3, helm now co-owns f:replicas
 ```
 

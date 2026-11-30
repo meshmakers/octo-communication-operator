@@ -29,7 +29,7 @@ the actual reason:
 
 2. **Post-failure diagnostics** (`Diagnostics/IWorkloadDiagnosticsCollector`).
    When the real install throws `HelmException`, the reconciler calls
-   `CollectAsync(namespace, release)`:
+   `CollectAsync` (namespace, release and a lower time bound for events):
    - Lists pods labeled `app.kubernetes.io/instance={release}` and
      scrapes `ContainerStatuses[*]` / `InitContainerStatuses[*]` for
      non-benign `Waiting.Reason` (everything except `PodInitializing`
@@ -123,11 +123,10 @@ leaves the helm process running, holding the release lock — kubectl
 and registry-handshake helpers are forked as children, hence the
 whole-tree kill.
 
-Concurrent deploys for the same release throw
-`InvalidOperationException` from the `_inFlightDeploys.TryAdd` guard.
-The controller's deployment-site service path is serial per workload so this
-should not happen in practice; the explicit guard turns "what if" into
-a controlled failure with an actionable message.
+A deploy for a release that is already in flight is joined or waited for
+(single-flight, see [reconcilers.md](reconcilers.md)). The `_inFlightDeploys.TryAdd`
+guard in `DeployCoreAsync` is only the backstop: if it is ever hit it throws
+`InvalidOperationException` with an actionable message.
 
 **Docker image** (`src/CommunicationOperator/Dockerfile`) downloads the
 official `helm` binary tarball from `get.helm.sh` (CNAME for the helm
@@ -151,7 +150,7 @@ returns a strict subdomain segment (lowercase, `[a-z0-9-]`, dashes collapsed, ca
 default for parity with Helm's release-name limit). `K8sNaming.LabelValue` keeps the laxer label
 alphabet (also allows `_` and `.`, returns `"unknown"` for empty input, capped at 63).
 `WorkloadReconciler.ReleaseName` / `SanitizeLabelValue` are thin delegates so both call sites stay in
-lockstep. Every workload resource carries the labels `octo-mesh.meshmakers.io/tenant`,
+lockstep. The operator-owned `{release}-octo-secrets` Secret carries the labels `octo-mesh.meshmakers.io/tenant`,
 `/deployment-site-rt-id`, `/workload-rt-id` and `/managed-by`, plus the annotation
 `octo-mesh.meshmakers.io/workload-name` with the display name.
 

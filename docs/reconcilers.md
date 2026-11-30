@@ -7,7 +7,7 @@ applies_to: src/CommunicationOperator/Reconcilers/**, src/CommunicationOperator/
 
 ## Custom Resource: `DeploymentSite`
 
-The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.meshmakers.io`, version `v1`). The spec carries the tenant identity, controller endpoint, and broker connection parameters that adapter pods need.
+The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.meshmakers.io`, version `v1`). The spec carries only `TenantId` and `DeploymentSiteRtId`; everything else the workloads need comes from `OperatorOptions`.
 
 ## Reconciliation Flow
 
@@ -35,7 +35,7 @@ the `WorkloadReconciler` over the `helm` CLI.
   `EnsureRepoAsync` (idempotent `helm repo add --force-update` + `helm repo update`),
   `UpgradeInstallAsync` (with `-f`, `--set`, `--rollback-on-failure`),
   `UpgradeInstallDryRunAsync` (same args minus `--rollback-on-failure`, plus
-  `--dry-run=server` — see [Pre-flight + Diagnostics](workload-lifecycle.md#pre-flight--diagnostics) below),
+  `--dry-run=server` — see [Pre-flight + Diagnostics](workload-lifecycle.md#pre-flight--diagnostics)),
   `UninstallAsync` (uses `--ignore-not-found`). Non-zero exit codes become
   `HelmException` with full stderr.
   - **Empty / whitespace `version`**: `UpgradeInstallAsync` omits the `--version`
@@ -87,7 +87,7 @@ behaves exactly as before, and a controller that pre-dates it never sets it.
 That mixed-fleet window is why the controller still writes a warning event on
 every unpinned re-dispatch.
 
-Tests: `Reconcilers/WorkloadReconcilerTests/ReconcileChartVersionTests` (all six
+Tests: `Reconcilers/WorkloadReconcilerTests/ReconcileChartVersionTests` (all five
 rows of the table above plus the pre-flight pinning) and the
 `GetInstalledChartVersionAsync` parsing cases in `Helm/HelmRunnerTests`.
 - `Reconcilers/WorkloadContextValuesBuilder` — turns the operator's own

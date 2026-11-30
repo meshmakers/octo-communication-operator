@@ -5,7 +5,7 @@ applies_to: src/CommunicationOperator/Options/**, src/CommunicationOperator/apps
 
 # Configuration
 
-`OperatorOptions` is bound from the `Operator` configuration section. All keys are also available as environment variables prefixed `OPERATOR__`. The full table, with defaults, is in `README.md`; this file keeps the keys whose wiring is easy to get wrong. When you add or rename a key, change the table there too.
+`OperatorOptions` is bound from the `Operator` configuration section. All keys are also available as environment variables prefixed `OPERATOR__`. The table in `README.md` lists the environment variables; this file keeps the keys whose wiring is easy to get wrong and the ones the table does not list. When you add or rename a key, change the table there too.
 
 Key options:
 
@@ -18,10 +18,10 @@ Key options:
 | `ForceClassicWatch` | Starts the CR watchers in classic mode (`resourceVersion=0`) from the first request instead of waiting for the API server to refuse the consistent watch start (see [Watch Falls Back to Classic List+Watch](watch-fallback.md#watch-falls-back-to-classic-listwatch)). Default **false**; the operator also switches on its own when the refusal happens. Env only: `OPERATOR__FORCECLASSICWATCH`. |
 | `Helm.ForceConflicts` | Adds `--force-conflicts` to `helm upgrade`, so a server-side apply takes ownership of fields another field manager holds instead of refusing. Default **false** — the only source of a foreign manager is a person patching the object by hand, and forcing past that overwrites what they set, silently, on every deploy from then on. Never applied to the `--dry-run=server` pre-flight. Env only (`OPERATOR__HELM__FORCECONFLICTS`); no chart value, because this is an incident lever rather than a deployment setting. The alternative remedy needs no option: delete the Deployment so the chart owns it again. |
 | `DeploymentSiteRegistrationRetrySeconds` | Cadence of the deployment-site registration retry loop (see [operator-hub.md](operator-hub.md#deployment-site-registration-retry-loop)). Default 30; fractional values allowed; `<= 0` disables the loop. |
-| `DeploymentSiteNamespace` | Namespace where auto-created `DeploymentSite` CRs and per-tenant broker secrets live (default `octo`). Helm releases are deployed into the same namespace unless the chart's values override it. |
+| `DeploymentSiteNamespace` | Namespace where auto-created `DeploymentSite` CRs and per-tenant broker secrets live (default `octo`). Helm releases of tenant workloads are deployed into the same namespace; adapter pools go to `PlatformNamespace`. |
 | `PlatformNamespace` | Namespace adapter-pool workloads are deployed into. Empty (default) resolves to `DeploymentSiteNamespace`, which is required for owner-reference garbage collection to work at all — Kubernetes forbids cross-namespace owner references and deletes dependents that carry one. Setting a distinct namespace moves the release there and disables the owner reference, with a warning per deploy. |
 | `BrokerHost`, `BrokerVirtualHost`, `BrokerPort` | RabbitMQ endpoint for adapter/application pods |
-| `BrokerUser`, `BrokerPassword` | Credentials baked into `<tenantId>-<poolName>-octo-mesh-connection` secret consumed by the Helm charts |
+| `BrokerUser`, `BrokerPassword` | Credentials baked into `<tenantId>-<deploymentSiteRtId>-octo-mesh-connection` secret consumed by the Helm charts |
 | `InstancePrefix` | Forwarded to workload pods via the Helm chart values |
 | `AdapterIgnoreCertificateValidation` | Forwarded to workload pods via the Helm chart values |
 | `ReportingServiceUri` | Cluster-internal URI of the reporting service. When set, projected into each workload's Helm values as `reportingServiceUri`. |
