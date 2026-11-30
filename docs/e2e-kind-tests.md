@@ -49,10 +49,11 @@ Helm is deliberately not in the loop: a
 directly created Deployment carrying the release's `app.kubernetes.io/instance` label is exactly
 the shape the scale path selects on.
 
-## The one suite that does run helm
+## Suites that run helm
 
-`tests/CommunicationOperator.Tests/E2E/ScaledWorkloadRedeployKindE2ETests` is the exception, and the
-reason is the defect itself: a server-side-apply field-ownership conflict exists only where there is
+Two suites run the real helm binary: `ScaledWorkloadRedeployKindE2ETests` (this section) and
+`ControllerRestartRedispatchKindE2ETests` (see [reconcilers.md](reconcilers.md), idempotent dispatch).
+`tests/CommunicationOperator.Tests/E2E/ScaledWorkloadRedeployKindE2ETests` needs it because of the defect itself: a server-side-apply field-ownership conflict exists only where there is
 an apply, so a substituted helm cannot produce one. Two tests —
 `ScaledWorkload_Redeploys_AndStaysAtItsScaledSize` (install → `ScaleAsync` → **reproduce** the
 unpinned failure → deploy through the reconciler and require `deployed` with the scaled size intact)

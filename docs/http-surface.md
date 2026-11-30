@@ -9,8 +9,8 @@ applies_to: src/CommunicationOperator/Controller/**, src/CommunicationOperator/P
 
 `Program.cs` registers `AddKubernetesOperator()`, `AddHealthChecks()` and `AddControllers()` — and
 nothing else. There is **no `AddAuthentication`, no `AddAuthorization`, no `UseAuthentication`, no
-`UseAuthorization`, no token authority and no JWT configuration anywhere in this repository.** Two
-consequences, both easy to get wrong:
+`UseAuthorization`, no token authority and no JWT configuration anywhere in this repository.** Three
+consequences, all easy to get wrong:
 
 - **`[Authorize]` does not gate anything here — it breaks the endpoint.** Without an authentication scheme
   and authorization middleware the attribute makes the request fail with an `InvalidOperationException`

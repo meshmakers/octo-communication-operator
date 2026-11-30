@@ -1,5 +1,5 @@
 ---
-description: "Long-form design notes for deployment management and the version lifecycle (Helm-only deployment, ManuallyDeployed state)."
+description: "Long-form design notes for deployment management and the version lifecycle (Helm-only deployment)."
 background: true
 ---
 
@@ -136,7 +136,7 @@ For every `ValueOverride { IsSecret: true }`:
 2. Operator collects all secret overrides into a single Kubernetes `Secret` named `{releaseName}-octo-secrets`.
 3. Operator rewrites the Helm value at `Path` to a placeholder that the chart resolves via `secretKeyRef` — convention: the chart's value at `Path` must accept either an inline string or `{ valueFrom: { secretKeyRef: { name, key } } }`.
 
-This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because both energy tenant app charts are ours.
+This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because the application charts we deploy are our own.
 
 > Phase 4 (with Variables): add a `vault://...` reference syntax so `ValueOverride.Value` can be a pointer instead of an encrypted blob.
 

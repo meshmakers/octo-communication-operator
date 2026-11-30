@@ -109,9 +109,9 @@ but it's also reachable from `UndeployAsync` via this dict.
 
 `UndeployAsync` checks the dict first:
 - If a deploy is in flight for the same release: cancel its CTS, wait
-  `CancelGracePeriod` (2 s) for helm's atomic rollback to settle, then
+  `CancelGracePeriod` (2 s) for helm's `--rollback-on-failure` rollback to settle, then
   run `helm uninstall --ignore-not-found` as usual. The grace window
-  matters because `helm uninstall` racing with the in-flight atomic
+  matters because `helm uninstall` racing with the in-flight `--rollback-on-failure`
   rollback would either deadlock on the release lock or leave the
   release in a `failed` state that takes a second uninstall to clear.
 - If no deploy is in flight: existing path unchanged.
