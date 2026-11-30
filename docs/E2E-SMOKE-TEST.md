@@ -1,14 +1,23 @@
+---
+description: "The manual end-to-end smoke-test runbook for the central operator path."
+background: true
+---
+
 # E2E Smoke Test — Central Operator Mode
 
+It runs after non-trivial changes in `OperatorHubService` or `DeploymentSiteManager`. The root-level
+`start-operator.ps1` is intentionally **not** named `octo-start.ps1`: that name would make `Start-Octo`
+launch the operator automatically, which stays opt-in.
+
 This runbook validates the central-operator code path end-to-end against a
-real local stack. Deploying a Cloud pool from the Refinery Studio triggers
+real local stack. Deploying a Cloud deployment site from the Refinery Studio triggers
 two things on the Communication Operator:
 
-1. **Pool CR + broker secret** — the operator creates a `DeploymentSite`
+1. **DeploymentSite CR + broker secret** — the operator creates a `DeploymentSite`
    custom resource and a broker-credentials `Secret` in the kind cluster
    (steps 2–6 below).
 2. **Helm-based workload deploys** — for every Adapter / Application
-   managed by the pool, the operator runs `helm upgrade --install` (step 7).
+   managed by the deployment site, the operator runs `helm upgrade --install` (step 7).
 
 Undeploying tears all of that down in reverse order.
 
@@ -20,21 +29,21 @@ depend on.
 ## What we verify
 
 ```
-[Refinery Studio → POST {tenantId}/v1/pool/deploy?poolRtId=<id>]
+[Refinery Studio → POST {tenantId}/v1/deploymentsite/deploy?deploymentSiteRtId=<id>]
             ↓
-[Controller DeploymentSiteService.DeployPoolAsync]
-            ↓  (only when RtPool.Environment == Cloud)
+[Controller DeploymentSiteService.DeployDeploymentSiteAsync]
+            ↓  (only when RtDeploymentSite.Environment == Cloud)
 [Controller /operatorHub SignalR push → DeploymentSiteDeployedAsync]
             ↓
 [OperatorHubService.DeploymentSiteDeployedAsync]
             ↓
-[DeploymentSiteManager.CreatePoolAsync(tenantId, poolName)]
+[DeploymentSiteManager.CreateDeploymentSiteAsync(tenantId, deploymentSiteRtId)]
             ↓
 [real k8s API call via IDeploymentSiteKubernetesGateway]
             ↓
 [CR + Secret in 'octo' namespace of the kind cluster]  ← kubectl assertion
 
-       …then, for every workload managed by the pool:
+       …then, for every workload managed by the deployment site:
 
 [Controller DeploymentSiteService.DeployManagedWorkloadsAsync]
             ↓
@@ -45,14 +54,14 @@ depend on.
 [WorkloadReconciler.DeployAsync]
             ├─ materialize K8s Secret '{release}-octo-secrets' for IsSecret values
             ├─ helm repo add (alias derived from URL hash) + helm repo update
-            └─ helm upgrade --install --rollback-on-failure '{tenantId}-{workloadName}' {alias}/{chart}
+            └─ helm upgrade --install --rollback-on-failure '{tenantId}-{workloadRtId}' {alias}/{chart}
             ↓
 [Helm release + chart-defined Deployment / Service / … in 'octo' namespace]  ← helm + kubectl assertions
 ```
 
-The same path in reverse for `Undeploy Pool` — workloads are
-`helm uninstall`-ed first (so the operator can still resolve the pool's
-namespace), then the pool CR is removed. **Edge pools** transition state
+The same path in reverse for **Undeploy deployment site** — workloads are
+`helm uninstall`-ed first (so the operator can still resolve the deployment site's
+namespace), then the DeploymentSite CR is removed. **Edge deployment sites** transition state
 without any operator notification — they are installed and run by an
 external operator outside the central cluster and are explicitly out of
 scope for this runbook.
@@ -80,7 +89,7 @@ Run these once per workstation. Each step is idempotent.
 Install-OctoInfrastructure
 
 # kind cluster (default name "kind"), octo-mesh-crds Helm chart,
-# 'octo' pool namespace
+# 'octo' deployment site namespace
 Install-OctoKubernetes
 
 # Build everything (operator + controller + identity + ...). DebugL matches
@@ -140,7 +149,7 @@ Controller's `/operatorHub` SignalR endpoint at `https://localhost:5015`.
 
 ```
 info: Meshmakers.Octo.Communication.Operator.Services.OperatorHubService[0]
-      Operator hub connected, waiting for pool events
+      Operator hub connected, waiting for deployment site events
 ```
 
 If this line never appears, the Controller is not reachable — see
@@ -177,40 +186,40 @@ The OctoSystem user that just authenticated is auto-provisioned as admin in
 the new tenant. If the tenant already exists, the command reports "already
 exists" and is safe to skip.
 
-### 2. Create a Cloud pool
+### 2. Create a Cloud deployment site
 
 In the Refinery Studio, sign in to the `e2etest` tenant and navigate to:
 
 ```
-https://localhost:4200/e2etest/communication/pools
+https://localhost:4200/e2etest/communication/deployment-sites
 ```
 
-Click **New Pool** in the toolbar, then fill out the form:
+Use the create action in the toolbar, then fill out the form:
 
 | Field | Value |
 |---|---|
 | Name | `default` |
-| Description | (anything, e.g. "E2E smoke test pool") |
+| Description | (anything, e.g. "E2E smoke test deployment site") |
 | **Environment** | **Cloud** |
 
-Save the pool. It appears in the list with `Environment = CLOUD`,
+Save it. It appears in the list with `Environment = CLOUD`,
 `DeploymentState = UNDEPLOYED`.
 
-### 3. Deploy the pool
+### 3. Deploy the deployment site
 
-Right-click the pool row (or use the action menu) → **Deploy Pool** →
-confirm the dialog.
+Open the deployment site and choose **Deploy deployment site** →
+confirm the dialog. Note its runtime id (`<rtId>`, 24 hex characters, in the URL).
 
 **Within 1–2 seconds**, the operator log should print:
 
 ```
-Pool deployed event received: tenant 'e2etest', pool 'default'
-Creating broker secret 'e2etest-default-octo-mesh-connection' in namespace 'octo'
-Creating DeploymentSite CR 'e2etest-default' in namespace 'octo' for tenant 'e2etest', pool 'default'
-DeploymentSite CR 'e2etest-default' created successfully
+DeploymentSite deployed event received: tenant 'e2etest', deployment site rtId <rtId>
+Creating broker secret 'e2etest-<rtId>-octo-mesh-connection' in namespace 'octo'
+Creating DeploymentSite CR 'e2etest-<rtId>' in namespace 'octo' for tenant 'e2etest', deployment site rtId <rtId>
+DeploymentSite CR 'e2etest-<rtId>' created successfully
 ```
 
-The pool row in the list refreshes to `DeploymentState = DEPLOYED`.
+The row in the list refreshes to `DeploymentState = DEPLOYED`.
 
 ### 4. Verify the cluster state
 
@@ -221,19 +230,19 @@ kubectl get deploymentsite -n octo
 Expected:
 
 ```
-NAME              AGE
-e2etest-default   3s
+NAME                          AGE
+e2etest-<rtId>   3s
 ```
 
 ```powershell
-kubectl get secret -n octo e2etest-default-octo-mesh-connection `
+kubectl get secret -n octo e2etest-<rtId>-octo-mesh-connection `
   -o jsonpath='{.data.brokerusername}' | base64 -d
 ```
 
 Expected: `guest` (matches `appsettings.Development.json`).
 
 ```powershell
-kubectl get deploymentsite e2etest-default -n octo -o yaml
+kubectl get deploymentsite e2etest-<rtId> -n octo -o yaml
 ```
 
 Expected `spec`:
@@ -241,37 +250,36 @@ Expected `spec`:
 ```yaml
 spec:
   tenantId: e2etest
-  poolName: default
-  communicationControllerUri: https://localhost:5015
-  brokerHost: localhost
-  brokerPort: 5672
-  brokerVirtualHost: /
+  deploymentSiteRtId: <rtId>
 ```
+
+The spec carries only these two fields; the controller URI and broker settings come from the operator's
+own configuration, and the broker credentials are in the secret.
 
 And the labels on both the CR and the secret should include:
 
 ```yaml
 labels:
   octo-mesh.meshmakers.io/tenant: e2etest
-  octo-mesh.meshmakers.io/pool: default
+  octo-mesh.meshmakers.io/deployment-site-rt-id: <rtId>
   octo-mesh.meshmakers.io/managed-by: communication-operator
 ```
 
-### 5. Undeploy the pool
+### 5. Undeploy the deployment site
 
-Back in the Refinery Studio pool list, right-click the pool → **Undeploy
-Pool** → confirm.
+Back in the Refinery Studio, open the deployment site → **Undeploy
+deployment site…** → confirm.
 
 The operator log should print:
 
 ```
-Pool undeployed event received: tenant 'e2etest', pool 'default'
-Deleting DeploymentSite CR 'e2etest-default' in namespace 'octo' for tenant 'e2etest', pool 'default'
-Deleting broker secret 'e2etest-default-octo-mesh-connection' in namespace 'octo'
-DeploymentSite CR 'e2etest-default' deleted successfully
+DeploymentSite undeployed event received: tenant 'e2etest', deployment site rtId <rtId>
+Deleting DeploymentSite CR 'e2etest-<rtId>' in namespace 'octo' for tenant 'e2etest', deployment site rtId <rtId>
+Deleting broker secret 'e2etest-<rtId>-octo-mesh-connection' in namespace 'octo'
+DeploymentSite CR 'e2etest-<rtId>' deleted successfully
 ```
 
-The pool row refreshes to `DeploymentState = UNDEPLOYED`.
+The row refreshes to `DeploymentState = UNDEPLOYED`.
 
 ### 6. Verify cleanup
 
@@ -279,7 +287,7 @@ The pool row refreshes to `DeploymentState = UNDEPLOYED`.
 kubectl get deploymentsite -n octo
 # expected: No resources found in octo namespace.
 
-kubectl get secret -n octo e2etest-default-octo-mesh-connection
+kubectl get secret -n octo e2etest-<rtId>-octo-mesh-connection
 # expected: NotFound error
 ```
 
@@ -287,7 +295,7 @@ kubectl get secret -n octo e2etest-default-octo-mesh-connection
 
 This step validates the Phase-3 Helm path: the operator runs
 `helm upgrade --install` for every Adapter or Application that is
-`Manages`-associated with the pool when it is deployed.
+`Manages`-associated with the deployment site when it is deployed.
 
 #### 7.1 Prerequisites — a chart you can deploy
 
@@ -321,7 +329,7 @@ Repository**. Fill in:
 
 Save. The configuration appears in the General → Configuration list.
 
-#### 7.3 Create an Application bound to the pool
+#### 7.3 Create an Application bound to the deployment site
 
 **Communication → Applications → New Application**. Fill in:
 
@@ -329,7 +337,7 @@ Save. The configuration appears in the General → Configuration list.
 |---|---|
 | Name | `e2e-nginx` |
 | Description | "E2E smoke test workload" |
-| Pool | `default` (the pool from step 2) |
+| Deployment site | `default` (the deployment site from step 2) |
 | Helm Repository | `e2e-test-repo` (the config from step 7.2) |
 | Chart Name | `nginx` |
 | Chart Version | _(leave empty to use latest, or pin to a known-good version)_ |
@@ -344,19 +352,21 @@ Save. The Application appears in `Communication → Applications` with
 > Helm-fields surface in Phase-4. Pick whichever entity you have a chart
 > for.
 
-#### 7.4 Deploy the pool (now with workloads)
+#### 7.4 Deploy the deployment site (now with workloads)
 
-Right-click the pool row from step 2 → **Deploy Pool** → confirm.
+Open the deployment site from step 2 → **Deploy deployment site** → confirm.
 
-The operator log should print the pool-CR creation lines from step 3,
+The operator log should print the DeploymentSite CR creation lines from step 3,
 **immediately followed by** one log block per workload:
 
 ```
-Workload deployed event received: tenant 'e2etest', release 'e2etest-e2e-nginx'
-Ensuring helm repo 'r-<hash>' (https://charts.bitnami.com/bitnami)
-Running 'helm upgrade --install e2etest-e2e-nginx r-<hash>/nginx --namespace octo --create-namespace --rollback-on-failure -f <values.yaml> -f <overrides.yaml>'
-Helm release 'e2etest-e2e-nginx' deployed successfully
+Workload deployed event received: tenant 'e2etest', deployment site rtId <rtId>, workload 'e2e-nginx', type 'Application', chart 'nginx:<version>'
 ```
+
+followed by the chart repository registration and the `helm upgrade --install` of the release
+`e2etest-<workloadRtId>` (`{tenantId}-{workloadRtId}`) into namespace `octo` with
+`--rollback-on-failure`; the exact lines differ between releases, so confirm the outcome with
+`helm list` below rather than by matching text.
 
 The Application row in the Studio refreshes to `DeploymentState = DEPLOYED`.
 
@@ -366,11 +376,11 @@ The Application row in the Studio refreshes to `DeploymentState = DEPLOYED`.
 helm --kube-context kind-kind list -n octo
 ```
 
-Expected: a release named `e2etest-e2e-nginx` (or however many workloads
-the pool manages), `STATUS = deployed`.
+Expected: a release named `e2etest-<workloadRtId>` (or however many workloads
+the deployment site manages), `STATUS = deployed`.
 
 ```powershell
-kubectl --context kind-kind get all -n octo -l app.kubernetes.io/instance=e2etest-e2e-nginx
+kubectl --context kind-kind get all -n octo -l app.kubernetes.io/instance=e2etest-<workloadRtId>
 ```
 
 Expected: whatever resources the chart renders (for `bitnami/nginx`:
@@ -382,7 +392,7 @@ pods to reach `Ready 1/1`.
 operator-owned secret was materialized:
 
 ```powershell
-kubectl --context kind-kind get secret -n octo e2etest-e2e-nginx-octo-secrets -o yaml
+kubectl --context kind-kind get secret -n octo e2etest-<workloadRtId>-octo-secrets -o yaml
 ```
 
 Expected: one entry under `data` per secret-flagged override path. The
@@ -390,24 +400,22 @@ ciphertext (`enc:v1:…`) has been decrypted by the controller before being
 sent to the operator, so the secret's value here is the plaintext that
 the chart will consume via `valueFrom: secretKeyRef`.
 
-#### 7.6 Undeploy the pool (workloads come down first)
+#### 7.6 Undeploy the deployment site (workloads come down first)
 
-Right-click the pool → **Undeploy Pool** → confirm.
+Open the deployment site → **Undeploy deployment site…** → confirm.
 
 The operator log should print the workload-uninstall lines **before** the
-pool-CR delete lines:
+DeploymentSite CR delete lines:
 
 ```
-Workload undeployed event received: tenant 'e2etest', release 'e2etest-e2e-nginx'
-Running 'helm uninstall e2etest-e2e-nginx --namespace octo --ignore-not-found'
-Helm release 'e2etest-e2e-nginx' uninstalled
-…
-Pool undeployed event received: tenant 'e2etest', pool 'default'
-Deleting DeploymentSite CR 'e2etest-default' …
+Workload undeployed event received: tenant 'e2etest', deployment site rtId <rtId>, workload 'e2e-nginx', type 'Application'
+… (helm uninstall of release e2etest-<workloadRtId>)
+DeploymentSite undeployed event received: tenant 'e2etest', deployment site rtId <rtId>
+Deleting DeploymentSite CR 'e2etest-<rtId>' …
 ```
 
 The ordering matters: the operator removes the workload releases first so
-the pool's namespace and broker secret are still resolvable while
+the deployment site's namespace and broker secret are still resolvable while
 `helm uninstall` runs.
 
 #### 7.7 Verify cleanup
@@ -416,24 +424,24 @@ the pool's namespace and broker secret are still resolvable while
 helm --kube-context kind-kind list -n octo
 # expected: no e2etest-* releases
 
-kubectl --context kind-kind get all -n octo -l app.kubernetes.io/instance=e2etest-e2e-nginx
+kubectl --context kind-kind get all -n octo -l app.kubernetes.io/instance=e2etest-<workloadRtId>
 # expected: No resources found
 
-kubectl --context kind-kind get secret -n octo e2etest-e2e-nginx-octo-secrets
+kubectl --context kind-kind get secret -n octo e2etest-<workloadRtId>-octo-secrets
 # expected: NotFound — the operator-owned secret is removed alongside the helm release
 ```
 
 ### 8. Bonus — tenant-delete cascade
 
 If you delete the `e2etest` tenant from the OctoSystem context while it
-still has a deployed Cloud pool, the controller's `TenantManagementConsumer`
-calls `DeploymentSiteService.UndeployAllCloudPoolsAsync(tenantId)` in the
+still has a deployed Cloud deployment site, the controller's `TenantManagementConsumer`
+calls `DeploymentSiteService.UndeployAllCloudDeploymentSitesAsync(tenantId)` in the
 `PreDeleteTenant` consumer. That fires a `WorkloadUndeployedAsync` event
 for every tracked workload, then a `DeploymentSiteUndeployedAsync` event for every
-Cloud pool of the tenant, so the operator cleans up its Helm releases,
+Cloud deployment site of the tenant, so the operator cleans up its Helm releases,
 CRs, and secrets before the tenant data is gone.
 
-To verify: redeploy the pool (step 3) and at least one workload
+To verify: redeploy the deployment site (step 3) and at least one workload
 (steps 7.3 + 7.4), then from the OctoSystem CLI context:
 
 ```powershell
@@ -459,15 +467,15 @@ are fast.
 
 | Symptom | Likely cause |
 |---|---|
-| Operator log never prints "Operator hub connected, waiting for pool events" | Controller not running, port 5015 blocked, or `appsettings.Development.json` URI mismatch. Check `logFiles/CommunicationControllerServices.log`. |
-| `Pool deployed event received` fires but no CR appears | RBAC against kind. Run `kubectl auth can-i create deploymentsites.octo-mesh.meshmakers.io -n octo`. With kind's default kubeconfig you should be cluster-admin. |
+| Operator log never prints "Operator hub connected, waiting for deployment site events" | Controller not running, port 5015 blocked, or `appsettings.Development.json` URI mismatch. Check `logFiles/CommunicationControllerServices.log`. |
+| `DeploymentSite deployed event received` fires but no CR appears | RBAC against kind. Run `kubectl auth can-i create deploymentsites.octo-mesh.meshmakers.io -n octo`. With kind's default kubeconfig you should be cluster-admin. |
 | Operator log: `Internal error occurred: failed calling webhook "mutate.deploymentsite…": connect: connection refused` | A stale `dev-mutators` / `dev-validators` webhook config from a previous in-cluster operator deploy still points at a dead URL. Delete both (see [One-time setup](#one-time-setup)). |
 | `kubectl get deploymentsite` returns `error: the server doesn't have a resource type "deploymentsite"` | CRDs chart not installed. Re-run `Install-OctoKubernetes`. |
-| **Deploy Pool** does nothing — operator log silent | The pool's `Environment` is set to `Edge`. Open the form, switch to `Cloud`, save, then redeploy. |
-| Refinery Studio `Deploy Pool` action missing from the context menu | The `@meshmakers/octo-services` library was not rebuilt or `npm install` was not run in `octo-mesh-refinery-studio` after the library change. From `octo-frontend-libraries/src/frontend-libraries/`: `npm run build:octo-services`. From `octo-mesh-refinery-studio/`: `npm install`. |
+| **Deploy deployment site** does nothing — operator log silent | The deployment site's `Environment` is set to `Edge`. Open the form, switch to `Cloud`, save, then redeploy. |
+| Refinery Studio **Deploy deployment site** action missing | The `@meshmakers/octo-services` library was not rebuilt or `npm install` was not run in `octo-mesh-refinery-studio` after the library change. From `octo-frontend-libraries/src/frontend-libraries/`: `npm run build:octo-services`. From `octo-mesh-refinery-studio/`: `npm install`. |
 | `octo-cli` cannot find the controller | Re-run `Invoke-OctoCliLoginLocal -tenantId <tenant>` to point at `https://localhost:5015`. |
-| `CR already exists` log entry on redeploy | Previous run did not clean up. Click **Undeploy Pool** in the Studio (or `kubectl delete deploymentsite e2etest-default -n octo`) and retry. |
-| **Workload-deploy step 7.4**: pool CR appears but no `Workload deployed event received` log entry | The Application/Adapter is not associated with the pool. Open the Application form, set **Pool** to the pool you deployed, save, then undeploy and redeploy the pool. The controller fan-out only enumerates workloads connected via the `Manages` association. |
+| `CR already exists` log entry on redeploy | Previous run did not clean up. Choose **Undeploy deployment site…** in the Studio (or `kubectl delete deploymentsite e2etest-<rtId> -n octo`) and retry. |
+| **Workload-deploy step 7.4**: DeploymentSite CR appears but no `Workload deployed event received` log entry | The Application/Adapter is not associated with the deployment site. Open the Application form, set **Deployment site** to the one you deployed, save, then undeploy and redeploy it. The controller fan-out only enumerates workloads connected via the `Manages` association. |
 | `HelmException: 'helm repo add' exited with code 1`, stderr mentions `failed to fetch` | The chart repository URL is wrong, requires auth that wasn't provided, or is not reachable from the host. Test from the host: `helm repo add test <url> && helm search repo test`. For a private repo, ensure `Username` / `Password` are set on the `HelmRepositoryConfiguration` (they are stored encrypted; the controller decrypts before pushing on the wire). |
 | `HelmException: 'helm upgrade --install' exited with code 1`, stderr mentions `chart "X" matching <version>` not found | Wrong `Chart Name` / `Chart Version` on the Application. Test from the host: `helm search repo <alias>/<chart> --versions`. Leave `Chart Version` empty to grab the latest published version. |
 | `helm upgrade --install` succeeds but pods never reach Ready | Chart-side issue — wrong `values.yaml` for the chart, missing dependencies, image-pull failure. Inspect: `kubectl describe pod -n octo -l app.kubernetes.io/instance=<release>` and `kubectl logs -n octo <pod>`. The operator only owns the helm-side; the chart owns runtime correctness. |

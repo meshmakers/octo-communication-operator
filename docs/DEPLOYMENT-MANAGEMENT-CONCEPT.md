@@ -1,3 +1,8 @@
+---
+description: "Long-form design notes for deployment management and the version lifecycle (Helm-only deployment)."
+background: true
+---
+
 # Helm-Based Workload Deployment
 
 ## Status
@@ -9,13 +14,13 @@
 The Communication Operator should deploy two kinds of tenant-scoped workloads to Kubernetes via Helm:
 
 1. **Adapters** — existing concept (ETL pipeline executors that connect back to the controller via SignalR).
-2. **Applications** — tenant-specific web apps (energy-community, voest-app, maco-app, …).
+2. **Applications** — tenant-specific web apps (my-app, …).
 
 Both are packaged as Helm charts hosted on GitHub Pages (classic HTTP Helm repositories — both **public** Pages sites for releases and **private** Pages sites for dev builds, the latter requiring auth). The chart source is configurable per tenant so dev builds and releases can be served from different repositories.
 
 Out of scope for this concept:
 
-- **System-wide variables** for instance-specific values (URIs, secrets). Tracked separately under `project-octo-mesh-variables.md`; deferred until the base Helm-deploy mechanic is in place.
+- **System-wide variables** for instance-specific values (URIs, secrets). Tracked separately; deferred until the base Helm-deploy mechanic is in place.
 - **External Secret References** (Vault, ESO). Phase 4 / nice-to-have. Initial release uses encrypted-at-rest values in MongoDB.
 
 ## CK Model Changes (`System.Communication`)
@@ -30,7 +35,7 @@ Entity (System)
         │     │                                     HelmRepository → HelmRepositoryConfiguration
         │     ├── Adapter                          (adapter-specific attributes stay)
         │     └── Application (NEW)                Hostname (optional, override default)
-        ├── Pool                                   Manages → DeployableWorkload (widen from Adapter)
+        ├── DeploymentSite                                 Manages → DeployableWorkload (widen from Adapter)
         └── Pipeline
 ```
 
@@ -47,8 +52,8 @@ Both move to the Helm chart's `values.yaml` and are no longer first-class CK att
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
-| `ChartName` | string | yes | Chart reference path within the registry, e.g. `voest-app`. |
-| `ChartVersion` | string | yes | Chart version, e.g. `1.2.3`. Empty means "newest in the repository", resolved by helm at deploy time. Since AB#4955 that resolution happens only on a deploy somebody triggered — a controller-side reconcile of a stranded `Pending` workload keeps the version already installed, so an unrelated platform event cannot change a running application's version. |
+| `ChartName` | string | yes | Chart reference path within the registry, e.g. `my-app`. |
+| `ChartVersion` | string | yes | Chart version, e.g. `1.2.3`. Empty means "newest in the repository", resolved by helm at deploy time. That resolution happens only on a deploy somebody triggered — a controller-side reconcile of a stranded `Pending` workload keeps the version already installed, so an unrelated platform event cannot change a running application's version. |
 | `ValuesYaml` | string (large) | no | Full `values.yaml` content. UI offers a code editor + a file-upload. |
 | `Values` | association → `ValueOverride[]` | no | Structured key-path / value list, merged on top of `ValuesYaml`. |
 | `HelmRepository` | association → `HelmRepositoryConfiguration` | yes | Which registry / channel to pull the chart from. |
@@ -86,18 +91,18 @@ Tenant-scoped, like every other `*Configuration` subtype today. Workloads in ten
 
 **`HelmChannel`** — `Dev (0)`, `Release (1)`.
 
-### Pool ↔ Workload association
+### DeploymentSite ↔ Workload association
 
-`Pool` currently has `Manages → Adapter`. We widen the target to `DeployableWorkload` so a Pool can manage both Adapters and Applications.
+`DeploymentSite` currently has `Manages → Adapter`. We widen the target to `DeployableWorkload` so a DeploymentSite can manage both Adapters and Applications.
 
 ```yaml
-# types/pool.yaml
+# DeploymentSite type definition
 associations:
 - id: ${this}/Manages
   targetCkTypeId: ${this}/DeployableWorkload  # was: ${this}/Adapter
 ```
 
-CK runtime supports polymorphic associations — listing a Pool's managed workloads returns a mixed collection of `RtAdapter` + `RtApplication`. Consumers (Studio, Operator) discriminate by `ckTypeId`.
+CK runtime supports polymorphic associations — listing a DeploymentSite's managed workloads returns a mixed collection of `RtAdapter` + `RtApplication`. Consumers (Studio, Operator) discriminate by `ckTypeId`.
 
 ### Model version bump
 
@@ -131,7 +136,7 @@ For every `ValueOverride { IsSecret: true }`:
 2. Operator collects all secret overrides into a single Kubernetes `Secret` named `{releaseName}-octo-secrets`.
 3. Operator rewrites the Helm value at `Path` to a placeholder that the chart resolves via `secretKeyRef` — convention: the chart's value at `Path` must accept either an inline string or `{ valueFrom: { secretKeyRef: { name, key } } }`.
 
-This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because both energy-community / voest / maco charts are ours.
+This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because the application charts we deploy are our own.
 
 > Phase 4 (with Variables): add a `vault://...` reference syntax so `ValueOverride.Value` can be a pointer instead of an encrypted blob.
 
@@ -161,17 +166,17 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
 
 ```
 1. User creates / updates an Adapter or Application entity in OctoMesh (Studio GraphQL).
-   The entity belongs to a Pool. The Pool has Environment = Cloud.
+   The entity belongs to a DeploymentSite. The DeploymentSite has Environment = Cloud.
 
-2. User clicks "Deploy Pool" (existing flow) OR explicitly deploys a single workload
+2. User clicks "Deploy deployment site" (existing flow) OR explicitly deploys a single workload
    (new: "Deploy Workload" context menu action).
 
-3. Controller PoolService.DeployPoolAsync:
-   - Sets DeploymentState=Deployed on the Pool (existing).
-   - Enumerates managed workloads of the Pool.
+3. Controller DeploymentSiteService.DeployDeploymentSiteAsync:
+   - Sets DeploymentState=Deployed on the DeploymentSite (existing).
+   - Enumerates managed workloads of the DeploymentSite.
    - For each Cloud workload, sends WorkloadDeployedAsync(tenantId, workloadDto)
      to connected operators via OperatorConnectionManager. The DTO carries:
-       * tenantId, poolName, workloadName, workloadType (Adapter|Application)
+       * tenantId, deploymentSiteRtId, workloadRtId, workloadName, workloadType (Adapter|Application)
        * chartName, chartVersion, registryUri (resolved from HelmRepositoryConfiguration)
        * valuesYaml, valueOverrides (with secrets already decrypted server-side)
 
@@ -180,11 +185,11 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
    - Writes effective values to a temp file (Yaml merged with overrides, secrets
      swapped for secretKeyRef placeholders).
    - Creates the {release}-octo-secrets K8s Secret if any IsSecret values exist.
-   - helm upgrade --install {tenant}-{workloadName} {chart} --version {v} -f values.yaml
-       --namespace {poolNamespace}.
-   - Reports back via PoolHub.UpdateWorkloadDeploymentStateAsync(workloadRtId, state).
+   - helm upgrade --install {tenantId}-{workloadRtId} {chart} --version {v} -f values.yaml
+       --namespace {deploymentSiteNamespace}.
+   - Reports back over the operator hub with ReportWorkloadDeploymentStatusAsync (WorkloadDeploymentStatusDto).
 
-5. Studio refetches the pool, the workload shows DeploymentState = Deployed.
+5. Studio refetches the deployment site, the workload shows DeploymentState = Deployed.
 ```
 
 ### Workload Undeploy
@@ -194,9 +199,9 @@ Mirror of deploy. Operator runs `helm uninstall {release}` and `kubectl delete s
 ### Tenant Delete Cascade
 
 Already in place from the previous fix — the controller's
-`UndeployAllCloudPoolsAsync` notifies the operator. New: when the pool is
+`UndeployAllCloudDeploymentSitesAsync` notifies the operator. New: when the deployment site is
 torn down, the operator additionally enumerates all managed workloads of
-the pool and `helm uninstall`s each.
+the deployment site and `helm uninstall`s each.
 
 ## Implementation Phases
 
@@ -212,14 +217,14 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
    - New record `ValueOverride`.
    - New types: `HelmRepositoryConfiguration`, `DeployableWorkload`, `Application`.
    - Refactor `Adapter`: now derives from `DeployableWorkload`, drops `ImageName` / `ImageVersion`.
-   - Widen `Pool.Manages` to target `DeployableWorkload`.
+   - Widen `DeploymentSite.Manages` to target `DeployableWorkload`.
 2. SDK DTOs:
    - `WorkloadDeployedDto`, `WorkloadUndeployedDto` (carry chart + values).
    - `ValueOverrideDto` (`{ Path, Value, IsSecret }`).
    - Extend `IOperatorHubCallbacks` with `WorkloadDeployedAsync` / `WorkloadUndeployedAsync`.
 3. Build + push.
 
-**Exit criteria:** All consumers compile against new model; no UI yet. Existing pools/adapters still deploy via the old path (no Helm code yet → operator stubs the new callbacks).
+**Exit criteria:** All consumers compile against new model; no UI yet. Existing deployment sites/adapters still deploy via the old path (no Helm code yet → operator stubs the new callbacks).
 
 ### Phase 2 — Controller-side: HelmRepository CRUD + Encryption
 
@@ -228,7 +233,7 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 1. `HelmRepositoryService` (CRUD over GraphQL/REST).
 2. `WorkloadEncryptionService` — AES-256-GCM, master key from `OCTO_HELM_SECRET_KEY`.
 3. `ApplicationService` (CRUD over GraphQL).
-4. Extend `PoolService.DeployPoolAsync` to walk managed workloads, build per-workload DTOs, decrypt secrets, fire `WorkloadDeployedAsync`.
+4. Extend `DeploymentSiteService.DeployDeploymentSiteAsync` to walk managed workloads, build per-workload DTOs, decrypt secrets, fire `WorkloadDeployedAsync`.
 5. Tests: encryption round-trip, workload DTO assembly.
 
 **Exit criteria:** Operator receives `WorkloadDeployedAsync` calls with fully-resolved values; operator still stubs the actual helm work.
@@ -245,7 +250,7 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 6. The old `AdapterReconciler` raw-K8s code path has been removed. ✅
 7. E2E run-through: kind cluster, OCI registry (use `ghcr.io` test repo), validate one Adapter chart + one Application chart deploys.
 
-**Exit criteria:** Pool deploy / undeploy works end-to-end via Helm. `kubectl get all -n octo` shows Helm-released resources, not operator-built ones.
+**Exit criteria:** DeploymentSite deploy / undeploy works end-to-end via Helm. `kubectl get all -n octo` shows Helm-released resources, not operator-built ones.
 
 ### Phase 4 — Studio UI
 
@@ -253,29 +258,27 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 
 1. `HelmRepositoryConfiguration` form (analogous to existing `*ConfigurationForm`s).
 2. `Application` list + form. Form has:
-   - Basic fields (Name, Description, Pool, HelmRepository, ChartName, ChartVersion).
+   - Basic fields (Name, Description, DeploymentSite, HelmRepository, ChartName, ChartVersion).
    - `ValuesYaml` editor (monaco / codemirror, YAML mode + file upload).
    - `ValueOverrides` table editor (Path / Value / IsSecret column; rows addable/removable).
    - Secret fields rendered as `••••••••` after save.
 3. Adapter form: drop `ImageName` / `ImageVersion`, add the same Helm fields shared with Application (component reuse).
-4. Pool list: existing Deployment column already shows aggregate state.
+4. DeploymentSite list: existing Deployment column already shows aggregate state.
 
 **Exit criteria:** Full create / edit / deploy / undeploy / delete workflow from the UI for both Adapters and Applications.
 
 ### Phase 5 — Documentation + Smoke Test
 
 1. Update `octo-communication-operator/docs/E2E-SMOKE-TEST.md` to cover the Helm deploy flow.
-2. Update per-repo CLAUDE.md files (CK model section, Operator reconciler section, Studio form patterns).
+2. Update the per-repo agent instruction files (AGENTS.md) (CK model section, Operator reconciler section, Studio form patterns).
 3. Add a runbook: "How to publish a new Helm chart version and roll it out."
 
 ## Open Questions / TODOs
 
 - **HelmRepositoryConfiguration scoping** is tenant-scoped per the decision above. When the Variables feature lands, we'll add a system-scope config that tenants can opt into instead of providing their own.
-- **Chart contract for secrets**: every chart we deploy must support `secretKeyRef` for secret-flagged values. Captured separately in `project-helm-chart-secret-contract.md` (memory) — TODO before the Phase-3 E2E test.
-- **Multiple replicas of the operator**: tracking of `OperatorConnectionManager.GetDeployedPools()` is process-local. Pre-existing TODO; not introduced by this refactor.
+- **Chart contract for secrets**: every chart we deploy must support `secretKeyRef` for secret-flagged values. TODO before the Phase-3 E2E test.
+- **Multiple replicas of the operator**: tracking of `OperatorConnectionManager.GetDeployedDeploymentSites()` is process-local. Pre-existing TODO; not introduced by this refactor.
 
 ## References
 
 - Previous draft of this doc (raw-K8s deployment) was replaced 2026-05-11 to reflect the Helm-based direction.
-- Related memory: `project-octo-mesh-variables.md` (instance-scoped variables, deferred).
-- Related memory: `project-communication-operator-status.md` (E2E passed 2026-05-11).
