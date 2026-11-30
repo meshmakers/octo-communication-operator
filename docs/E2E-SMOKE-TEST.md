@@ -1,3 +1,8 @@
+---
+description: "The manual end-to-end smoke-test runbook for the central operator path."
+background: true
+---
+
 # E2E Smoke Test — Central Operator Mode
 
 This runbook validates the central-operator code path end-to-end against a

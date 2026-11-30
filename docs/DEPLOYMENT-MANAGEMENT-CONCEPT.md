@@ -1,3 +1,8 @@
+---
+description: "Long-form design notes for deployment management and the version lifecycle (Helm-only deployment, ManuallyDeployed state)."
+background: true
+---
+
 # Helm-Based Workload Deployment
 
 ## Status
