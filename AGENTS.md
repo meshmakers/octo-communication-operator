@@ -10,7 +10,7 @@ releases for mesh Adapters and Applications and talks to the Communication Contr
 
 - The CRD ships from `octo-helm-core` (`octo-mesh-crds` chart). Do not add or edit CRD YAML here;
   regenerate with the command in `README.md` -> "Generate CRD and deployment files" (run it from
-  `src/CommunicationOperator`) and carry the result into the chart.
+  `src/CommunicationOperator`) and merge the result into the chart (README says how).
 - `V1DeploymentSiteEntity`, group `octo-mesh.meshmakers.io`, version `v1`. The spec carries `TenantId`
   and `DeploymentSiteRtId`; everything else comes from `OperatorOptions`.
 - There is no raw-Kubernetes adapter reconciler. Every Adapter and Application is deployed as a Helm release

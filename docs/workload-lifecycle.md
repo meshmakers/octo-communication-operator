@@ -22,7 +22,7 @@ the actual reason:
    state (API discovery, `lookup`, existing resources) and creates nothing. It does **not** submit
    `dryRun=All`, so admission webhooks, OpenAPI schema validation and write RBAC are not exercised;
    those fail on the real install, which `--rollback-on-failure` reverts. It catches template render
-   errors and conflicts with existing resources in &lt;2s instead of letting the real install burn the
+   errors and resources that exist but belong to another release in &lt;2s instead of letting the real install burn the
    full rollback-on-failure timeout. Throws `HelmException` with operation tag
    `upgrade --install --dry-run=server {release}` on failure; the real
    install is then skipped entirely.

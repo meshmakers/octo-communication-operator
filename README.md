@@ -67,7 +67,7 @@ The SECRET attribute key ring (`ClusterSecrets.SecretEncryptionKeys` / `SecretEn
 
 `BrokerPassword` and `RootCaCertificate` are injected unconditionally instead — independent of `ReceivesClusterSecrets` — because every workload needs the controller command bus and, on private-CA clusters, the same TLS trust anchor the operator itself was given. `BrokerPassword` still renders as a `valueFrom.secretKeyRef` envelope like the gated secrets above; `RootCaCertificate` is the one exception that renders as a plain string at `secrets.rootCa` — the workload chart's own root-CA handling `b64enc`s the value directly and requires a literal, not a `valueFrom` map.
 
-For central deployment the operator creates the broker connection secrets for the workloads from `BrokerHost`, `BrokerUser` and `BrokerPassword`; it receives its deployment-site and workload events over the `/operatorHub` connection, not over RabbitMQ.
+For central deployment the operator creates one broker secret per deployment site (`brokerusername` / `brokerpassword` from `BrokerUser` / `BrokerPassword`) and injects `BrokerPassword` into every workload as `secrets.rabbitmq`; it receives its deployment-site and workload events over the `/operatorHub` connection, not over RabbitMQ.
 
 ### Operator hub authentication
 
@@ -188,7 +188,7 @@ Run it from the project directory `src/CommunicationOperator`; the output goes t
 dotnet kubeops g op meshmakers-octo-communication-operator ./CommunicationOperator.csproj --out config --clear-out
 ```
 The shipped CRD is the `octo-mesh-crds` chart of `octo-helm-core`
-(`src/octo-mesh-crds/templates/deploymentsites_octo-mesh_meshmakers_io.yaml`); copy the regenerated definition there.
+(`src/octo-mesh-crds/templates/deploymentsites_octo-mesh_meshmakers_io.yaml`); merge the regenerated spec into it and keep the `helm.sh/resource-policy: keep` annotation, which the generator does not emit (without it Helm may delete the CRD and every `DeploymentSite` with it).
 
 ## Tests
 
