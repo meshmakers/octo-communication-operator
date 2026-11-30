@@ -5,7 +5,7 @@ applies_to: tests/CommunicationOperator.Tests/E2E/**
 
 # Kubernetes End-to-End Tests
 
-## Kubernetes End-to-End Tests (AB#4924, AB#5350)
+## Kubernetes End-to-End Tests
 
 Two suites, split by whether helm is in the loop. `AdapterPoolKindE2ETests` (below) substitutes it;
 `ScaledWorkloadRedeployKindE2ETests` (further down) needs the real binary because the defect it proves
@@ -49,7 +49,7 @@ Helm is deliberately not in the loop — nothing in this increment changed the h
 directly created Deployment carrying the release's `app.kubernetes.io/instance` label is exactly
 the shape the scale path selects on.
 
-## The one suite that does run helm (AB#5350)
+## The one suite that does run helm
 
 `tests/CommunicationOperator.Tests/E2E/ScaledWorkloadRedeployKindE2ETests` is the exception, and the
 reason is the defect itself: a server-side-apply field-ownership conflict exists only where there is

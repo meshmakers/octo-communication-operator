@@ -53,15 +53,15 @@ the `WorkloadReconciler` over the `helm` CLI.
     newest history entry may be a failed or still-pending attempt, and the
     question here is what is *running*.
 
-## Reconciliation Keeps the Installed Chart Version (AB#4955)
+## Reconciliation Keeps the Installed Chart Version
 
 An empty `ChartVersion` means "newest in the repository", resolved by helm at
 `helm upgrade` time. On a deploy a human triggered that is the request. But the
 controller also re-dispatches stranded `Pending` workloads on every pool
-re-registration (AB#4894) — which happens on operator restarts, blueprint
+re-registration — which happens on operator restarts, blueprint
 re-applies, CK-model updates and `EnableCommunication`. Resolving anew there
-moved six prod-1 accounting workloads from chart 1.0.71 to 1.0.72 with nobody
-deploying them, and the new version happened to carry a defect (AB#4951), which
+moved six production workloads from chart 1.0.71 to 1.0.72 with nobody
+deploying them, and the new version happened to carry a defect, which
 is the only reason it was noticed.
 
 `WorkloadDeployedDto.IsReconciliation` (SDK contract) marks a dispatch as
@@ -136,7 +136,7 @@ rows of the table above plus the pre-flight pinning) and the
      (Modbus / Loxone) fail the chart's mandatory `secrets.rabbitmq`
      check even though they have no business with Mongo or CrateDB.
 
-  2. **`secrets.rootCa`** (from `RootCaCertificate`, AB#4417) — injected
+  2. **`secrets.rootCa`** (from `RootCaCertificate`) — injected
      **unconditionally** whenever `RootCaCertificate` is set, same gate
      as `BrokerPassword`. On clusters whose ingress/controller endpoint
      uses a private CA (e.g. the local kind getting-started quickstart),
@@ -180,15 +180,15 @@ rows of the table above plus the pre-flight pinning) and the
   a plain literal in `values-overrides.yaml`.
 
 
-## Idempotent Dispatch After a Controller Restart (AB#6471)
+## Idempotent Dispatch After a Controller Restart
 
 The controller re-dispatches every workload still `Pending` when a deployment site (re-)registers
-(controller `ReconcilePendingWorkloadsAsync`, AB#4894), and it cannot know whether the operator is still
+(controller `ReconcilePendingWorkloadsAsync`), and it cannot know whether the operator is still
 running the first dispatch, finished it with the report lost into a dead connection, or never got it.
 SignalR client handlers run one after the other *per connection*, but a deploy that started on the old
 connection keeps running after the reconnect while the new connection's handler starts the re-dispatch.
-Before AB#6471 that produced, on test-2 (CD run 52427, 2026-10-10): a second helm revision per workload
-(mrotest v39/v40, energytest v38/v39, ...) when the re-dispatch ran after the first finished, and a
+Before this was single-flight that produced, on a shared test cluster: a second helm revision per workload
+when the re-dispatch ran after the first finished, and a
 `Error` report ("A deploy for release ... is already in progress") for a release helm had deployed when
 it ran during the first.
 
@@ -212,13 +212,13 @@ Kind E2E (real helm, simulated controller restart with 6 workloads, one in fligh
 `E2E/ControllerRestartRedispatchKindE2ETests`, run with `OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind`
 (`OCTO_OPERATOR_E2E_LEGACY=1` only prints the outcome — counter-check against a build without the fix).
 
-## Stale Helm-Lock Recovery (AB#4894)
+## Stale Helm-Lock Recovery
 
 A helm process killed mid-upgrade — e.g. the operator pod replaced by a rollout while a deploy
 was in flight — leaves the release's newest revision in a `pending-*` status. That lock blocks
 every later install/upgrade/rollback with "another operation is in progress" and never clears
 itself; the only remedy used to be a manual Undeploy→Deploy cycle (observed live on
-prod-1/energyiq, 2026-08-26). Before the pre-flight, `WorkloadReconciler.DeployAsync` calls
+a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.DeployAsync` calls
 `TryClearStaleHelmLockAsync`:
 
 1. `IHelmRunner.GetLatestReleaseRevisionAsync` (`helm history {release} -o json --max 1`;

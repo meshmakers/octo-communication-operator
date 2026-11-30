@@ -22,7 +22,7 @@ Argument shape under MTP:
 
 ```yaml
 # Purges only the private feed's NuGet HTTP cache so floating 0.1.* ranges see fresh
-# packages; nuget.org stays cached. Replaced `--force` + `noCache: true` (AB#5720).
+# packages; nuget.org stays cached. Replaced `--force` + `noCache: true`.
 - template: templates/steps/purge-private-nuget-http-cache.yml@pipelineTemplates
 - task: DotNetCoreCLI@2
   inputs:
@@ -49,7 +49,7 @@ Argument shape under MTP:
 
 Two reasons for this exact shape:
 
-1. **`OctoNugetPrivateServer` must be passed to every MSBuild invocation.** `Directory.Build.props` reads it to choose `OctoVersion` (`0.1.*` from the private feed when set; otherwise there is no fallback since AB#6297 and the build fails fast with `OCTO0001` unless the pipeline sets `OctoVersion`) and `RestoreSources`. If only the restore step gets it but the build/test step doesn't, MSBuild re-evaluates and falls back to nuget.org, dragging in stale transitive packages (this is how RestSharp 110.2.0 — `GHSA-4rr6-2v9v-wcpc` — slipped in earlier and tripped `NU1902` under `TreatWarningsAsErrors`).
+1. **`OctoNugetPrivateServer` must be passed to every MSBuild invocation.** `Directory.Build.props` reads it to choose `OctoVersion` (`0.1.*` from the private feed when set; otherwise there is no fallback and the build fails fast with `OCTO0001` unless the pipeline sets `OctoVersion`) and `RestoreSources`. If only the restore step gets it but the build/test step doesn't, MSBuild re-evaluates and falls back to nuget.org, dragging in stale transitive packages (this is how RestSharp 110.2.0 — `GHSA-4rr6-2v9v-wcpc` — slipped in earlier and tripped `NU1902` under `TreatWarningsAsErrors`).
 2. **`command: 'custom'` + `--solution`** instead of `command: 'test'` + `projects: ...`. The standard form passes the project glob as positional args, which Microsoft.Testing.Platform rejects on .NET 10 SDK. `--solution` enumerates every test project in the .sln, so adding a new test project to the .sln is the only step needed to wire it into CI.
 
 
@@ -74,7 +74,7 @@ Pure-logic + callback surfaces:
 - `Webhooks/DeploymentSiteMutatorTests` — no-op invariant.
 - `Finalizer/DeploymentSiteFinalizerTests` — success result + entity passthrough.
 - `Controller/DeploymentSiteControllerTests` — `ReconcileAsync` happy/failure paths and `DeletedAsync` no-status-update contract. The delete callback must not call `IKubernetesClient.UpdateStatusAsync` because the CR is already gone when KubeOps invokes it; a status-update there 404s and makes KubeOps retry the delete reconcile indefinitely.
-- `Watching/WatchFallbackKubernetesClientTests` — watch fallback to classic list+watch against a fake API server that refuses unversioned watches (AB#6898).
+- `Watching/WatchFallbackKubernetesClientTests` — watch fallback to classic list+watch against a fake API server that refuses unversioned watches.
 - `Services/OperatorHubServiceTests` — `TenantCreatedAsync` / `TenantDeletedAsync` delegate to `IDeploymentSiteManager` and swallow exceptions.
 
 Reconcilers + Kubernetes resource managers (mocked at the abstraction boundary, not against the k8s SDK):

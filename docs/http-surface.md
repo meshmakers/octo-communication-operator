@@ -5,7 +5,7 @@ applies_to: src/CommunicationOperator/Controller/**, src/CommunicationOperator/P
 
 # HTTP Surface - Design Notes
 
-## HTTP surface: this host has no authentication at all (AB#5059)
+## HTTP surface: this host has no authentication at all
 
 `Program.cs` registers `AddKubernetesOperator()`, `AddHealthChecks()` and `AddControllers()` — and
 nothing else. There is **no `AddAuthentication`, no `AddAuthorization`, no `UseAuthentication`, no
@@ -38,8 +38,8 @@ consequences, both easy to get wrong:
     host, so the `v1` in the template *is* the version pin. Adding `[ApiVersion]` would mean wiring
     `Asp.Versioning` into an operator that publishes no API surface.
   - Tests: `tests/CommunicationOperator.Tests/Controller/DiagnosticsControllerTests.cs`.
-- **Outbound, the operator can now send a credential (AB#5062)** — see
-  [Operator Hub Authentication](operator-hub.md#operator-hub-authentication-ab5062) below. It used to send none at
+- **Outbound, the operator can now send a credential** — see
+  [Operator Hub Authentication](operator-hub.md#operator-hub-authentication) below. It used to send none at
   all: `OperatorHubClientFactory` handed `OperatorHubClient` a freshly constructed, never-populated
   `ServiceClientAccessToken`, and `SignalRClient.CreateHubConnection` in **octo-sdk** set the literal
   `Authorization: Bearer your-access-token` under a `// TODO: Handle authentication`.

@@ -20,17 +20,17 @@ Either way, the workload-deploy path (`WorkloadDeployedAsync` → `WorkloadRecon
 
 The connection is auto-reconnecting via `OperatorHubClient`. Failures from the pool manager and workload reconciler are logged but **not propagated** so that one bad event cannot break the hub connection.
 
-## Pool-Registration Retry Loop (AB#4371)
+## Pool-Registration Retry Loop
 
 A pool registration the **controller rejects while the SignalR connection
 stays alive** used to be logged and forgotten: the reconnect callback is the
 only re-registration trigger, and it only fires when the connection drops.
-Observed on prod-1: all pods restarted together, the operator reconnected
+Observed on a production cluster: all pods restarted together, the operator reconnected
 while the controller's CkCache was still importing tenant models,
 `RegisterDeploymentSiteAsync` threw `CommunicationRepositoryException` once — and the
 pool stayed orphaned until the next pod restart. The controller then dropped
 every workload deploy/undeploy for that pool ("No operator currently owns
-pool ...", queued controller-side since AB#4371).
+pool ...", queued controller-side).
 
 `OperatorHubService.RetryPoolRegistrationLoopAsync` closes the gap:
 
@@ -50,7 +50,7 @@ Registration is idempotent on the controller (`RegisterPoolForConnection`
 is a set-add; the state write is guarded), so a retry racing a reconnect
 replay is harmless.
 
-**Back-off and tenant updates (AB#8160).** On test-2 (2026-11-02) a central
+**Back-off and tenant updates.** On a shared test cluster (2026-11-02) a central
 operator registered the deployment site of the deleted scratch tenant
 `tmp-billbee-wp4` every 30 s for hours — one controller ERROR
 (`TenantException: Tenant ... does not exist`) per attempt. Cause:
@@ -141,7 +141,7 @@ Tests:
   crash the connect callback.
 
 
-## Operator Hub Authentication (AB#5062)
+## Operator Hub Authentication
 
 The operator obtains its own client-credentials access token and presents it on the `/operatorHub`
 connection. Four pieces, in the order the token travels:
@@ -154,7 +154,7 @@ connection. Four pieces, in the order the token travels:
 2. **`ConfigureOperatorAuthenticatorOptions`** (`IConfigureOptions<AuthenticatorOptions>`) projects
    that onto the SDK's `AuthenticatorOptions`, which `AuthenticatorClient` reads. An
    `IConfigureOptions` rather than an inline delegate in `Program.cs` so the projection — above all
-   `TenantId`, whose loss produces an AB#5058 `invalid_request` that points nowhere near the mapping
+   `TenantId`, whose loss produces an `invalid_request` from the identity service that points nowhere near the mapping
    — is pinned by a test.
 3. **`OperatorAccessTokenService`** (`BackgroundService`) requests the token
    (`ApiScopes.OctoApiFullAccess`, `DefaultScopes.None` → exactly `octo_api`, no `offline_access`)
@@ -168,8 +168,7 @@ connection. Four pieces, in the order the token travels:
 these keys today. Without a client id the service logs one warning, never calls the authenticator,
 and the access token stays null — which makes the SDK send no `Authorization` header and no
 `access_token` query parameter at all, i.e. exactly today's connection. A hard requirement here would
-take down the control plane for all workload management on upgrade, which is the outage AB#5059 was
-staged to avoid in the first place.
+take down the control plane for all workload management on upgrade, which is the outage the controller-side gate, rolled out in log-only mode first, exists to avoid.
 
 🔴 **`TenantId` is an identity decision, not an address.** The operator is tenant-crossing; the hub is
 not tenant-scoped (`SystemCommunicationApiPolicy` is a plain `scope=octo_api` check and never asks
@@ -177,7 +176,7 @@ which tenant the caller is in). The value picks which tenant's `ClientStore` res
 Register the client in the **system tenant** (`OctoSystem` by default) and name it here: the
 operator's authority is system-level, and pinning it to a managed tenant lets a tenant delete take
 the whole fleet's credential with it. Omitting it is only safe for a provably unmirrored client
-(AB#5058 refuses a no-`acr_values` request outright once the id is ambiguous), so the service warns
+(the identity service refuses a no-`acr_values` request outright once the id is ambiguous), so the service warns
 at startup when a client id is configured without one.
 
 **Renewal.** A live SignalR connection is authorized once, in `OnConnectedAsync`, and the controller

@@ -5,14 +5,14 @@ applies_to: src/CommunicationOperator/Watching/**
 
 # Watch Falls Back to Classic List+Watch
 
-## Watch Falls Back to Classic List+Watch (AB#6898)
+## Watch Falls Back to Classic List+Watch
 
 KubeOps' `ResourceWatcher` (KubeOps 13.2.0) starts every custom-resource watch through
 `IKubernetesClient.WatchAsync(namespace, resourceVersion: null, ..., allowWatchBookmarks: true)`. It does **not**
 send `sendInitialEvents=true` (the generic `ICustomObjectsOperations` of KubernetesClient 19 has no such
 parameter); the unset `resourceVersion` is what matters: the API server answers a watch without
 `resourceVersion` with a **consistent read from etcd**, which needs the optional etcd feature
-`RequestWatchProgress`. When it is disabled (prod-1, 2026-10-17, cause cluster side, AB#6896) the server
+`RequestWatchProgress`. When it is disabled (a production cluster, 2026-10-17, cause cluster side) the server
 refuses the request with HTTP 500 `a watch stream was requested by the client but the required storage
 feature RequestWatchProgress is disabled`. KubeOps then logs `There was an error while watching the resource
 ...V1DeploymentSiteEntity` every ~33 s and repeats the identical request, so a freshly started pod never sees
@@ -20,11 +20,11 @@ its `DeploymentSite` CRs and every site goes offline. (A raw `kubectl get --watc
 `sendInitialEvents=true` fails the same way, which is how the fault was first diagnosed, but it is not what the
 operator sends.)
 
-**Measured on prod-1 (2026-10-18, raw GET watches against `deploymentsites`, `timeoutSeconds=3`).** The first
+**Measured on a production cluster (2026-10-18, raw GET watches against `deploymentsites`, `timeoutSeconds=3`).** The first
 fix (PR #34) assumed `resourceVersion=0` is enough. It is not - the server also refuses the bookmark flag
 when the resourceVersion is empty or 0:
 
-| `resourceVersion` | `allowWatchBookmarks` | `sendInitialEvents` | prod-1 |
+| `resourceVersion` | `allowWatchBookmarks` | `sendInitialEvents` | production |
 |-------------------|-----------------------|---------------------|--------|
 | `0` | unset / `false` | - | **accepted** (watch cache, current state as `ADDED`) |
 | `0` | `true` | - | HTTP 500 `RequestWatchProgress` |
@@ -57,7 +57,7 @@ Fix, in `Watching/`:
   exponential backoff on errors). Cost: a replay of the 14 sites per reconnect instead of a delta. `rv=0` may
   serve a slightly stale snapshot; the live stream corrects that. A site deleted during a gap is not delivered
   as `DELETED` (same as KubeOps' own relist); the finalizer path and the next reconcile cover it.
-  Re-enabling bookmarks in classic mode would need a concrete `resourceVersion` (accepted by prod-1) and a list
+  Re-enabling bookmarks in classic mode would need a concrete `resourceVersion` (accepted by that cluster) and a list
   call to obtain one; not done, the replay is cheap at this scale.
 - `WatchModeState` (singleton) holds the switch for all watchers, because the cause is a cluster property; the
   switch is logged **once** at WARN, so the 33 s retry loop does not repeat it. Once classic, later watches

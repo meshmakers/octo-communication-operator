@@ -181,7 +181,7 @@ Tests:
   real-install failure invokes diagnostics; collector output is merged
   into the rethrown `HelmException.StdErr`; empty diagnostics → original
   exception rethrown unchanged.
-- `Reconcilers/WorkloadReconcilerTests/ReplicaCountPinTests` — the AB#5350
+- `Reconcilers/WorkloadReconcilerTests/ReplicaCountPinTests` — the
   `--set replicaCount=<live>` rule, every branch.
 - `Reconcilers/WorkloadReconcilerTests/UndeployAsyncTests` — `helm uninstall`
   invocation, secret-cleanup branches.
@@ -195,7 +195,7 @@ Tests:
   base → overrides) when operator context is set.
 
 
-## Workload Scale Verb (AB#4917 — On-Demand Lifecycle AB#4914)
+## Workload Scale Verb (On-Demand Lifecycle)
 
 The controller's on-demand lifecycle (scale-to-zero for idle adapters) drives replica
 changes through a dedicated hub callback instead of helm:
@@ -223,9 +223,9 @@ changes through a dedicated hub callback instead of helm:
   safely decline to bring a workload back from 0.
 - 🔴 **Patching `spec.replicas` outside helm is not free, and this is where the cost landed.** The
   chart renders that field, so Helm 4's server-side apply then contests it and **every scaled
-  workload failed its next deploy** until AB#5350. The hibernation pin above is now one branch of
+  workload failed its next deploy** until the deploy pinned the replica count. The hibernation pin above is now one branch of
   that single rule — see
-  [A Scaled Workload Fails Its Next Deploy (AB#5350)](helm-field-ownership.md#a-scaled-workload-fails-its-next-deploy-ab5350):
+  [A Scaled Workload Fails Its Next Deploy](helm-field-ownership.md#a-scaled-workload-fails-its-next-deploy):
   a deploy pins the live replica count, so what the scale verb wrote survives the next deploy
   instead of breaking it.
 - Reconciler/scale failures follow the existing rule: logged, reported in the ack, never
@@ -233,19 +233,19 @@ changes through a dedicated hub callback instead of helm:
 
 Tests: `Reconcilers/WorkloadReconcilerTests/ScaleAsyncTests`, the hibernation-pin cases in
 `DeployAsyncTests`, `Reconcilers/WorkloadReconcilerTests/ReplicaCountPinTests` +
-`E2E/ScaledWorkloadRedeployKindE2ETests` (AB#5350: the deploy that follows a scale), and
+`E2E/ScaledWorkloadRedeployKindE2ETests` (the deploy that follows a scale), and
 `Services/OperatorHubServiceTests/ScaleWorkloadTests`.
 
-## Adapter Pools — Platform Namespace, Owner References, Secret Tier (AB#4924 increment 5)
+## Adapter Pools — Platform Namespace, Owner References, Secret Tier
 
 An **adapter pool** (`WorkloadTypeDto.AdapterPool`) is one workload with a replica range whose
 members are leased to tenants in the owning tenant's subtree, one work item per lease. It goes
 through the same `DeployAsync` / `UndeployAsync` / `ScaleAsync` path as every other workload — the
 1:1 workload ↔ helm release model is untouched, `MinReplicas`/`MaxReplicas` are a replica count on
-one release, and the AB#4917 scale verb is the scaling mechanism. Three things are different.
+one release, and the scale verb is the scaling mechanism. Three things are different.
 
-⚠️ `MinReplicas` is the size a pool **starts** at, not the size a redeploy returns it to: since
-AB#5350 a deploy pins the live replica count, so a pool the lease scheduler grew stays grown. The
+⚠️ `MinReplicas` is the size a pool **starts** at, not the size a redeploy returns it to: a deploy
+pins the live replica count, so a pool the lease scheduler grew stays grown. The
 range is enforced on the scale path (controller-side), not by the deploy.
 
 **1. Namespace.** `WorkloadReconciler.ResolveNamespace` sends a pool to `PlatformNamespace` and
