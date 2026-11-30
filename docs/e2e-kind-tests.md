@@ -1,5 +1,5 @@
 ---
-description: "The kind-cluster suites - adapter pools without helm, scaled redeploy with it - what each proves, how to run them."
+description: "The kind-cluster suites - adapter pools without helm, scaled redeploy and controller-restart redispatch with it - what each proves, how to run them."
 applies_to: tests/CommunicationOperator.Tests/E2E/**
 ---
 
@@ -66,6 +66,8 @@ OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
   -c DebugL --no-build -- --treenode-filter "/*/*/ScaledWorkloadRedeployKindE2ETests/*"
 ```
 
+What `ScaledWorkloadRedeployKindE2ETests` needs and does:
+
 - Needs **helm ≥ 4** on PATH as well as the cluster, and skips otherwise: Helm 3 applies client-side,
   has no notion of field ownership, and would report this defect fixed on a build that still has it.
 - Writes its own two-file chart to a temp directory — one Deployment whose `spec.replicas` comes from
@@ -75,3 +77,7 @@ OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
 - Hands the kubectl context to helm through `HELM_KUBECONTEXT` (the reconciler's arguments carry no
   `--kube-context`), and uses `octo-scaled-redeploy-e2e` so it cannot collide with the suite above.
 - No CRD needed: it deploys a workload, not a `DeploymentSite`.
+
+`ControllerRestartRedispatchKindE2ETests` differs: it skips only without `OCTO_OPERATOR_E2E_KUBECONTEXT`
+(`ControllerRestartRedispatchKindE2ETests.cs:60-65`, not on the helm version) and uses the namespace
+`octo-redispatch-e2e`.
