@@ -7,15 +7,15 @@ applies_to: src/CommunicationOperator/Reconcilers/**, src/CommunicationOperator/
 
 ## Custom Resource: `DeploymentSite`
 
-The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.meshmakers.io`, version `v1alpha1`). The spec carries the tenant identity, controller endpoint, and broker connection parameters that adapter pods need.
+The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.meshmakers.io`, version `v1`). The spec carries the tenant identity, controller endpoint, and broker connection parameters that adapter pods need.
 
 ## Reconciliation Flow
 
-1. A `DeploymentSite` CR is created (manually, or via `OperatorHubService` when `AutoManagePools=true`).
-2. The operator's pool service registers the pool with the Communication Controller via the `PoolHub` SignalR client.
-3. The Controller fans out a `WorkloadDeployedAsync` event on `/operatorHub` for each Adapter and Application managed by the pool.
+1. A `DeploymentSite` CR is created (manually, or via `OperatorHubService` when `AutoManageDeploymentSites=true`).
+2. `DeploymentSiteService` registers the deployment site with the Communication Controller over the `/operatorHub` SignalR client (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`).
+3. The Controller fans out a `WorkloadDeployedAsync` event on `/operatorHub` for each Adapter and Application managed by the deployment site.
 4. `WorkloadReconciler` materializes any secret-flagged values into an operator-owned `Secret`, registers the chart repository and runs `helm upgrade --install` per workload (see [Helm Workload Reconciliation](#helm-workload-reconciliation) below).
-5. On pool deletion, the operator receives matching `WorkloadUndeployedAsync` events and runs `helm uninstall` for every release.
+5. On deployment-site deletion, the operator receives matching `WorkloadUndeployedAsync` events and runs `helm uninstall` for every release.
 
 There is no longer a raw-K8s `AdapterReconciler` path; Adapters and Applications are deployed exclusively via Helm releases.
 
@@ -23,7 +23,7 @@ There is no longer a raw-K8s `AdapterReconciler` path; Adapters and Applications
 
 ## Helm Workload Reconciliation
 
-Workloads (Adapters + Applications) deployed to a Cloud pool are driven by
+Workloads (Adapters + Applications) deployed to a Cloud deployment site are driven by
 the `WorkloadReconciler` over the `helm` CLI.
 
 **Layers:**
@@ -57,7 +57,7 @@ the `WorkloadReconciler` over the `helm` CLI.
 
 An empty `ChartVersion` means "newest in the repository", resolved by helm at
 `helm upgrade` time. On a deploy a human triggered that is the request. But the
-controller also re-dispatches stranded `Pending` workloads on every pool
+controller also re-dispatches stranded `Pending` workloads on every deployment-site
 re-registration — which happens on operator restarts, blueprint
 re-applies, CK-model updates and `EnableCommunication`. Resolving anew there
 moved six production workloads from chart 1.0.71 to 1.0.72 with nobody
@@ -92,7 +92,8 @@ rows of the table above plus the pre-flight pinning) and the
 `GetInstalledChartVersionAsync` parsing cases in `Helm/HelmRunnerTests`.
 - `Reconcilers/WorkloadContextValuesBuilder` — turns the operator's own
   `OperatorOptions` (cluster-internal Mongo/RabbitMQ/CrateDB hosts,
-  reporting service URI, instance prefix, ingress defaults) plus
+  reporting service URI, LLM gateway URL, auth URI and extra issuers, image registry, instance
+  prefix, Dash0 context, ingress defaults) plus
   workload identity from `WorkloadDeployedDto` (`tenantId`,
   `adapterRtId` from `WorkloadRtId`) into a `values-context.yaml` file.
   Every field is optional: only those that are set get projected, so an
@@ -119,65 +120,55 @@ rows of the table above plus the pre-flight pinning) and the
         entity)
      - `values-overrides.yaml` (structured per-value overrides from the
         Studio form; highest)
-  4. `helm upgrade --install {tenant}-{workload} {alias}/{chartName}`.
+  4. `helm upgrade --install {release} {alias}/{chartName}`.
   5. Cleans up the temp directory.
 
-  Release names: `{tenantId}-{workloadName}`, DNS-sanitised and truncated
-  to Helm's 53-char limit.
+  Release names: `{tenantId}-{workloadRtId}` (`WorkloadReconciler.ReleaseName`), DNS-sanitised and
+  truncated to Helm's 53-char limit. The runtime id, not the display name, so renaming a workload in the
+  UI does not orphan its release.
 
-  Before the override builder runs, the reconciler also calls
-  `AppendClusterSecrets`. Three tiers:
+  Before the override builder runs, the reconciler also calls `AppendClusterSecrets`. Each value has
+  its own gate; which one decides what a workload can read:
 
-  1. **`secrets.rabbitmq`** (from `BrokerPassword`) — injected
-     **unconditionally** whenever `BrokerPassword` is set. RabbitMQ is
-     the controller↔adapter command bus; every adapter needs it
-     regardless of whether it also touches data stores. Lumping this
-     into the cluster-secrets gate previously made pure edge adapters
-     (Modbus / Loxone) fail the chart's mandatory `secrets.rabbitmq`
-     check even though they have no business with Mongo or CrateDB.
+  1. **Always, when the option is set: `secrets.rabbitmq`** (from `BrokerPassword`). RabbitMQ is the
+     controller-to-adapter command bus; every adapter needs it whether or not it touches data stores.
+     Tying it to the cluster-secrets gate once made pure edge adapters (Modbus, Loxone) fail the chart's
+     mandatory `secrets.rabbitmq` check.
 
-  2. **`secrets.rootCa`** (from `RootCaCertificate`) — injected
-     **unconditionally** whenever `RootCaCertificate` is set, same gate
-     as `BrokerPassword`. On clusters whose ingress/controller endpoint
-     uses a private CA (e.g. the local kind getting-started quickstart),
-     the operator pod itself trusts the CA via the chart's
-     `secrets.rootCa` value, but a workload with
-     `ReceivesClusterSecrets=false` (e.g. the simulation adapter) still
-     opens a TLS connection to the Communication Controller and needs
-     the same trust anchor or the handshake fails and the workload never
-     registers. Unlike every other entry here, this one is **not**
-     secret-flagged (`IsSecret = false`) — the workload chart's own
-     `secrets.rootCa` handling (`templates/secret.yaml` +
-     `templates/deployment.yaml`, mirroring the operator chart's own
-     trust-splice init container) `b64enc`s `.Values.secrets.rootCa`
-     directly and requires a plain string; a `valueFrom.secretKeyRef` map
-     there would break chart rendering. `RootCaCertificate` itself
-     reaches the operator process the same way `BrokerPassword` does — a
-     `secretKeyRef`-backed environment variable (`OPERATOR__ROOTCACERTIFICATE`)
-     sourced from the operator chart's own `{fullname}-ca` Secret (the
-     same Secret that already backs the operator's own trust-splice init
-     container).
+  2. **Always, when the option is set: `secrets.rootCa`** (from `RootCaCertificate`). On a cluster with a
+     private CA every workload that opens TLS to the Communication Controller needs the same trust
+     anchor, `ReceivesClusterSecrets` or not, or the handshake fails and the workload never registers.
+     Unlike every other entry this one is **not** secret-flagged (`IsSecret = false`): the workload
+     chart `b64enc`s `.Values.secrets.rootCa` directly and requires a plain string, so a
+     `valueFrom.secretKeyRef` map there breaks chart rendering. `RootCaCertificate` reaches the operator
+     process as the `secretKeyRef`-backed variable `OPERATOR__ROOTCACERTIFICATE`, sourced from the
+     operator chart's own `{fullname}-ca` Secret.
 
-  3. **Data-store secrets** (`secrets.databaseUser`,
-     `secrets.databaseAdmin`, `secrets.streamDataPassword` from
-     `ClusterSecrets.*`) — only injected when the workload's
-     `WorkloadDeployedDto.ReceivesClusterSecrets` flag is true (set by
-     the controller from the Adapter CK entity's
-     `ReceivesClusterSecrets` attribute). Pure edge adapters should
-     leave this flag false; the chart's own `features.mongo` /
-     `features.streamData` gates then skip emitting the matching env
-     blocks entirely (see `octo-plug-modbus`, `octo-adapter-loxone`).
+  3. **By chart name: `secrets.ironOcrLicenseKey`** (from `IronOcrLicenseKey`) and
+     **`secrets.dash0WebAuthToken`** (from `Dash0WebAuthToken`). Injected only for the charts named in
+     `WorkloadReconciler.ChartsReadingIronOcrLicense` and `ChartsReadingDash0WebAuthToken`. A chart
+     missing from its list gets nothing and Helm ignores the gap silently, so a new OCR-capable chart
+     or a new browser frontend is added to the list in the same change that adds the value to the
+     chart's `secrets` block. The non-secret Dash0 context (endpoint, dataset, environment) goes to every
+     workload through `WorkloadContextValuesBuilder`; keep it and the token list in step, or an app
+     gets an endpoint and no token and reads as "Dash0 is off here".
 
-  Injected entries are prepended so any entity-supplied override on the
-  same path still wins. Secret-flagged values then flow through the
-  normal secret-flagged pipeline: materialised into
-  `{release}-octo-secrets`, referenced from the chart via
-  `valueFrom.secretKeyRef`. Each adapter chart's `secrets.*` block must
-  accept both plaintext strings (legacy) and `valueFrom` maps for this
-  contract to work; see `octo-mesh-adapter` / `octo-eda-adapter` chart
-  `templates/_helpers.tpl` (`octo-mesh.secretEnv`). `secrets.rootCa` is
-  the one exception: it is never secret-flagged, so it always renders as
-  a plain literal in `values-overrides.yaml`.
+  4. **By opt-in: the data-store credentials** (`secrets.databaseUser`, `secrets.databaseAdmin`,
+     `secrets.streamDataPassword` from `ClusterSecrets.*`) and the **SECRET attribute key ring**
+     (`secrets.secretEncryption.keys.<kid>`, `.activeKeyId`, `.legacyV1Key`). Only when
+     `WorkloadDeployedDto.ReceivesClusterSecrets` is true (set by the controller from the Adapter CK
+     entity), and **never for an adapter pool** whatever the entity says: these are the cluster's
+     shared credentials, and a pool member runs work for tenants other than its owner. Pure edge
+     adapters leave the flag false; the chart's `features.mongo` / `features.streamData` gates then skip
+     the matching env blocks. The key ring is emitted in ordinal key-id order so the rendered values,
+     and with them the Helm release, stay stable across reconciles.
+
+  Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
+  the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
+  into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each
+  adapter chart's `secrets.*` block must accept both plaintext strings (legacy) and `valueFrom` maps
+  for this to work; see the `octo-mesh.secretEnv` helper in the `octo-mesh-adapter` and
+  `octo-eda-adapter` charts' `templates/_helpers.tpl`.
 
 
 ## Idempotent Dispatch After a Controller Restart

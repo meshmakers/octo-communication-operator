@@ -7,9 +7,9 @@ applies_to: tests/CommunicationOperator.Tests/E2E/**
 
 ## Kubernetes End-to-End Tests
 
-Two suites, split by whether helm is in the loop. `AdapterPoolKindE2ETests` (below) substitutes it;
-`ScaledWorkloadRedeployKindE2ETests` (further down) needs the real binary because the defect it proves
-is in the apply.
+Three suites. `AdapterPoolKindE2ETests` (below) substitutes helm; `ScaledWorkloadRedeployKindE2ETests`
+(further down) needs the real binary because the defect it proves is in the apply;
+`ControllerRestartRedispatchKindE2ETests` also runs real helm (see [reconcilers.md](reconcilers.md)).
 
 `tests/CommunicationOperator.Tests/E2E/AdapterPoolKindE2ETests` runs the adapter-pool paths against
 a **real apiserver**. Six tests:
@@ -17,10 +17,10 @@ a **real apiserver**. Six tests:
 | Test | What only a real cluster can show |
 |---|---|
 | `AdapterPool_ScalesOneToThreeAndBackToOne` | A merge patch either moves `spec.replicas` on the live object or it does not; `status.replicas` is the ReplicaSet controller agreeing. |
-| `DeletingTheLendingTenantsDeploymentSite_GarbageCollectsThePool` | The GC removes the pool when its tenant's CR goes. |
-| `CrossNamespaceOwner_DestroysThePoolWhileItsOwnerIsStillAlive` | 🔴 The fact §7.1a's refusal exists for: a cross-namespace owner reference destroys a live pool *without* its owner being deleted. Asserts the GC's own `OwnerRefInvalidNamespace` event, so the test cannot pass on an unrelated deletion. |
-| `DeployingAPoolIntoAPlatformNamespace_WritesNoOwnerAndThePoolSurvives` | The operator declines to write one against that same apiserver, and the pool is still there afterwards. |
-| `Scale_MovesItsOwnReleaseAndLeavesAnotherTenantsPoolWhereItWas` | 🔴 The scale and owner-stamp paths both select on `app.kubernetes.io/instance={release}`. A selector that matches too broadly does not fail to scale — it resizes *another tenant's* pool, in a namespace that by design holds many tenants' pools. Only a real apiserver evaluates the selector. |
+| `DeletingTheLendingTenantsDeploymentSite_GarbageCollectsTheDeploymentSite` | The GC removes the pool when its tenant's CR goes. |
+| `CrossNamespaceOwner_DestroysTheDeploymentSiteWhileItsOwnerIsStillAlive` | 🔴 The fact the operator's cross-namespace refusal exists for: a cross-namespace owner reference destroys a live pool *without* its owner being deleted. Asserts the GC's own `OwnerRefInvalidNamespace` event, so the test cannot pass on an unrelated deletion. |
+| `DeployingADeploymentSiteIntoAPlatformNamespace_WritesNoOwnerAndTheDeploymentSiteSurvives` | The operator declines to write one against that same apiserver, and the pool is still there afterwards. |
+| `Scale_MovesItsOwnReleaseAndLeavesAnotherTenantsDeploymentSiteWhereItWas` | 🔴 The scale and owner-stamp paths both select on `app.kubernetes.io/instance={release}`. A selector that matches too broadly does not fail to scale — it resizes *another tenant's* pool, in a namespace that by design holds many tenants' pools. Only a real apiserver evaluates the selector. |
 | `DeletingTheLendingTenantsDeploymentSite_AlsoCollectsTheReleaseSecret` | 🔴 The release Secret is the *other* dependent, reached by a different path — its owner reference is set at creation, not patched on after the install. It is also the one that matters if the net fails: a Secret outliving its tenant is credential material with nothing left to own it. |
 
 ```bash
@@ -34,10 +34,10 @@ OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
 broken environment rather than a wrong flag.
 
 🔴 **What the last test pins, measured rather than assumed.** Deleting the namespace guard in
-`TryResolvePoolOwnerReferenceAsync` alone does *not* fail it: the CR lookup and the owner-reference
+`TryResolveDeploymentSiteOwnerReferenceAsync` alone does *not* fail it: the CR lookup and the owner-reference
 write both take the same `ns`, so the lookup just moves to the platform namespace and finds nothing.
 The guard is defence in depth — the load-bearing protection is that those two namespaces are one
-variable. The regression the test does catch is repointing the lookup at `_options.PoolNamespace`
+variable. The regression the test does catch is repointing the lookup at `_options.DeploymentSiteNamespace`
 (which the guard's own warning text invites) while the write stays on `ns`.
 
 Without `OCTO_OPERATOR_E2E_KUBECONTEXT` all six tests report as **skipped**, never as passed — a green

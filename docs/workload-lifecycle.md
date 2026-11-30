@@ -23,7 +23,7 @@ the actual reason:
    RBAC all run, but no resources are created. Catches schema errors,
    Gatekeeper/Kyverno rejections, RBAC issues and invalid
    annotations in &lt;2s instead of letting the real install burn the
-   full atomic timeout. Throws `HelmException` with operation tag
+   full rollback-on-failure timeout. Throws `HelmException` with operation tag
    `upgrade --install --dry-run=server {release}` on failure; the real
    install is then skipped entirely.
 
@@ -40,10 +40,10 @@ the actual reason:
      from the release).
 
    Both calls are wrapped individually — a failure in one (e.g. pods
-   already gone because atomic rollback finished, or RBAC denial)
+   already gone because the rollback finished, or RBAC denial)
    doesn't suppress the other. Events outlive pods (default TTL 1h),
    so the post-failure path reliably catches `ImagePull` /
-   `FailedScheduling` / `FailedMount` even when atomic has wiped the
+   `FailedScheduling` / `FailedMount` even when the rollback has wiped the
    pods. The diagnostic call itself is bounded by a 10s
    `CancellationTokenSource` so a stuck apiserver can't hang the
    failure path. When the collector returns a non-empty string the
@@ -125,14 +125,13 @@ whole-tree kill.
 
 Concurrent deploys for the same release throw
 `InvalidOperationException` from the `_inFlightDeploys.TryAdd` guard.
-The controller's pool-service path is serial per workload so this
+The controller's deployment-site service path is serial per workload so this
 should not happen in practice; the explicit guard turns "what if" into
 a controlled failure with an actionable message.
 
 **Docker image** (`src/CommunicationOperator/Dockerfile`) downloads the
 official `helm` binary tarball from `get.helm.sh` (CNAME for the helm
-GitHub Releases) — the previous baltocdn.com apt-repo path was blocked
-on the `meshmakers-ci-agents` pool. Version is pinned via the
+GitHub Releases) — the earlier apt-repo path was blocked from the CI agents. Version is pinned via the
 `HELM_VERSION` build-arg (default `v4.2.4`; Helm 4 — the reconciler passes `--rollback-on-failure`, the Helm 4 replacement for `--atomic`); multi-arch builds work
 because `TARGETARCH` is forwarded by Buildx. `HELM_CONFIG_HOME` /
 `HELM_CACHE_HOME` / `HELM_DATA_HOME` are set under `/operator/` so the
@@ -143,23 +142,18 @@ assembly was added so `WorkloadReconciler.ReleaseName` /
 `SecretName` / `RepoAlias` (the deterministic helpers) can be asserted
 directly.
 
-**Shared k8s-name sanitiser** (`Common/K8sNaming`): both the workload
-reconciler and the `DeploymentSiteManager` derive Kubernetes resource
-names / label values from CK entity attributes (tenantId, poolName,
-workloadName) that may contain whitespace, uppercase letters, or other
-characters the apiserver rejects with a 422 (e.g. a pool literally
-named `"Communication Pool"` produced
-`sbeg-communication pool-octo-mesh-connection`, which fails RFC 1123).
-`K8sNaming.DnsName` returns a strict subdomain segment (lowercase,
-`[a-z0-9-]`, dashes collapsed, capped at 53 chars by default for
-parity with Helm's release-name limit). `K8sNaming.LabelValue` keeps
-the laxer label alphabet (also allows `_` and `.`, returns `"unknown"`
-for empty input, capped at 63). `WorkloadReconciler.ReleaseName` /
-`SanitizeLabelValue` are now thin delegates so both call sites stay in
-lockstep; the original CK pool/workload name is preserved on every
-generated resource as the
-`octo-mesh.meshmakers.io/pool-name` /
-`octo-mesh.meshmakers.io/workload-name` annotation.
+**Shared k8s-name sanitiser** (`Common/K8sNaming`): both the workload reconciler and the
+`DeploymentSiteManager` derive Kubernetes resource names and label values from the runtime ids
+(`tenantId`, `deploymentSiteRtId`, `workloadRtId`), never from user-facing names. Display names can carry
+whitespace or uppercase letters the apiserver rejects with a 422 (a site once named
+`"Communication Pool"` produced a secret name with a space, which fails RFC 1123). `K8sNaming.DnsName`
+returns a strict subdomain segment (lowercase, `[a-z0-9-]`, dashes collapsed, capped at 53 chars by
+default for parity with Helm's release-name limit). `K8sNaming.LabelValue` keeps the laxer label
+alphabet (also allows `_` and `.`, returns `"unknown"` for empty input, capped at 63).
+`WorkloadReconciler.ReleaseName` / `SanitizeLabelValue` are thin delegates so both call sites stay in
+lockstep. Every workload resource carries the labels `octo-mesh.meshmakers.io/tenant`,
+`/deployment-site-rt-id`, `/workload-rt-id` and `/managed-by`, plus the annotation
+`octo-mesh.meshmakers.io/workload-name` with the display name.
 
 Tests:
 - `Helm/HelmRunnerTests` — argument construction for repo-add (with /
@@ -249,23 +243,23 @@ pins the live replica count, so a pool the lease scheduler grew stays grown. The
 range is enforced on the scale path (controller-side), not by the deploy.
 
 **1. Namespace.** `WorkloadReconciler.ResolveNamespace` sends a pool to `PlatformNamespace` and
-everything else to `PoolNamespace`. A pool member runs work for tenants other than the one that owns
+everything else to `DeploymentSiteNamespace`. A pool member runs work for tenants other than the one that owns
 it, so it deliberately does not sit among that tenant's own workloads — consumption is attributed to
 the tenant whose work ran, not to the lender. Deploy, undeploy, scale, the per-release secret, the
 stale-lock check and the diagnostics collector all use the resolved namespace.
 
-🔴 **`PlatformNamespace` defaults to empty, which resolves to `PoolNamespace`, and that is a
+🔴 **`PlatformNamespace` defaults to empty, which resolves to `DeploymentSiteNamespace`, and that is a
 decision rather than a gap.** Kubernetes forbids cross-namespace owner references: a namespaced
 dependent whose owner lives elsewhere is treated as having a *missing* owner and is **deleted** by
 the garbage collector. The owner of a pool is the lending tenant's `DeploymentSite` CR, which
-lives in `PoolNamespace`. So the two namespaces have to be the same one for owner-reference garbage
-collection to exist at all — and `PoolNamespace` is already a platform namespace rather than a
+lives in `DeploymentSiteNamespace`. So the two namespaces have to be the same one for owner-reference garbage
+collection to exist at all — and `DeploymentSiteNamespace` is already a platform namespace rather than a
 tenant namespace, so the default satisfies both halves of the requirement. Configuring a distinct
 platform namespace is supported and moves the release there, but the operator then refuses to write
 the owner reference and logs why, once per deploy.
 
 **2. Owner references.** For a pool, `DeployAsync` resolves an owner reference to the CR
-`{tenantId}-{poolRtId}` (`DeploymentSiteManager.GetCrName`, shared so both call sites cannot
+`{tenantId}-{deploymentSiteRtId}` (`DeploymentSiteManager.GetCrName`, shared so both call sites cannot
 drift) and puts it on the operator-owned `{release}-octo-secrets` Secret and — **after** the real
 install, because helm creates them — on the release's Deployments. Deleting the tenant deletes the
 CR and Kubernetes takes the pool with it, which is the safety net behind the controller's undeploy
@@ -276,12 +270,14 @@ and `BlockOwnerDeletion = false` (that needs `update` on the owner's finalizers 
 a tenant delete into a wait on every dependent).
 
 **3. Secret tier.** `AppendClusterSecrets` forces `receivesClusterSecrets` to false for a pool,
-whatever the DTO says. Tiers 1 and 2 still apply — `secrets.rabbitmq` (the controller command bus)
-and `secrets.rootCa` (the TLS trust anchor) — because neither carries tenant authority. Tier 3, the
-cluster's *shared* Mongo / CrateDB credentials, never does: one user, every tenant's data behind it,
-handed to a process whose whole purpose is to be granted one tenant at a time by a lease. The
-controller refuses the same thing independently when it builds the DTO; two gates, one on each side
-of the wire, because either alone is one edit away from silence.
+whatever the DTO says. The values that carry no tenant authority still apply: `secrets.rabbitmq` (the
+controller command bus), `secrets.rootCa` (the TLS trust anchor) and the chart-gated licence and token
+values. The data-store credentials (`secrets.databaseUser`, `secrets.databaseAdmin`,
+`secrets.streamDataPassword`) and the SECRET attribute key ring never do: one shared user and one
+key ring with every tenant's data behind them, handed to a process whose whole purpose is to be granted
+one tenant at a time by a lease. The controller refuses the same thing independently when it builds the
+DTO; two gates, one on each side of the wire, because either alone is one edit away from silence.
+Details of every gate: [reconcilers.md](reconcilers.md#helm-workload-reconciliation).
 
 **RBAC.** The operator's Role/ClusterRole lives in `octo-helm-core`
 (`src/octo-mesh-communication-operator/templates/operator-role.yaml`), not in this repo. With
@@ -293,6 +289,6 @@ is what that pre-flight is for.
 
 Tests: `Reconcilers/WorkloadReconcilerTests/PlatformNamespaceTests` (routing, plus the
 tenant-workload cases that pin the one-namespace assumption as *unchanged* for Adapter and
-Application), `…/PoolOwnerReferenceTests` (lookup, stamping order, the cross-namespace refusal,
+Application), `…/DeploymentSiteOwnerReferenceTests` (lookup, stamping order, the cross-namespace refusal,
 every best-effort path), the pool cases in `…/AppendClusterSecretsTests`, and the kind end-to-end
 suite below.

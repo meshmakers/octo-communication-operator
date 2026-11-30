@@ -7,7 +7,7 @@ applies_to: tests/**, azure-pipelines.yml, Directory.Build.props, global.json
 
 ## .NET 10 / Microsoft.Testing.Platform notes
 
-Under .NET 10 SDK the legacy VSTest path is rejected (`error: Testing with VSTest target is no longer supported`). Two pieces opt this repo into the new MTP-driven `dotnet test`:
+Under the .NET 10 SDK the legacy VSTest path is rejected (`error: Testing with VSTest target is no longer supported`). Two pieces opt this repo into the new MTP-driven `dotnet test`:
 
 1. **`global.json`** at the repo root sets `"test": { "runner": "Microsoft.Testing.Platform" }`. Without this, `dotnet test` errors out.
 2. The test csproj references `Microsoft.Testing.Extensions.TrxReport` so that `-- --report-trx --report-trx-filename ...` produces a TRX file the Azure Pipeline can publish.
@@ -18,7 +18,7 @@ Argument shape under MTP:
 
 ## CI Pipeline
 
-`devops-build/azure-pipelines.yml` builds, tests, builds the Docker image, and publishes artifacts. The structure mirrors `octo-communication-controller-services` — explicit `Restore` → `Build` → `Test` so that `OctoNugetPrivateServer` is forwarded to MSBuild on every step:
+`azure-pipelines.yml` builds, tests, builds the Docker image, and publishes artifacts. The structure mirrors `octo-communication-controller-services` — explicit `Restore` → `Build` → `Test` so that `OctoNugetPrivateServer` is forwarded to MSBuild on every step:
 
 ```yaml
 # Purges only the private feed's NuGet HTTP cache so floating 0.1.* ranges see fresh
@@ -56,33 +56,25 @@ Two reasons for this exact shape:
 ## Testing Conventions
 
 - **Framework**: TUnit (sibling repos use `[Test]` attribute and `Assert.That(...).IsXxx(...)` fluent API). NSubstitute for mocking.
-- **Project layout**: tests mirror the source folder structure (`Webhooks/`, `Services/`, `Common/`, `Finalizer/`).
+- **Project layout**: tests mirror the source folder structure (`Webhooks/`, `Services/`, `Common/`, `Finalizer/`, `Reconcilers/`, `Helm/`, `Watching/`).
 - **Namespaces**: `Meshmakers.Octo.Communication.Operator.Tests.<Area>`.
 - **Async exceptions on substitutes**: use `ThrowsAsync(...)` (not `Throws(...)`) for `Task`-returning members — `NS5003` is enforced as an error.
 - **Disposable systems-under-test**: TUnit emits `TUnit0023` if an `IDisposable` field is not disposed. Implement `IDisposable` on the test class and dispose in `Dispose()`.
 - **`OperatorOptions` injection in tests**: use `Microsoft.Extensions.Options.Options.Create(new OperatorOptions { ... })`. Fully qualify because the test file's `using Meshmakers.Octo.Communication.Operator.Options;` shadows `Options.Create`.
 - **CA2252 (preview features)**: the test project sets `<EnablePreviewFeatures>true</EnablePreviewFeatures>` because KubeOps APIs are tagged `[RequiresPreviewFeatures]`. New test projects must do the same.
 
-## Current unit-test coverage
+## What the unit tests cover
 
-Pure-logic + callback surfaces:
+The test directories mirror `src/`, so `ls tests/CommunicationOperator.Tests/<Area>` is the coverage
+list; a hand-kept list drifted and was dropped. Two facts a new test needs:
 
-- `Common/DictionaryExtensionsTests` — label-selector formatting.
-- `Webhooks/DeploymentSiteValidatorTests` — pool-rtId 24-char-hex
-  rule (empty, too-short, uppercase, non-hex char), poolName is
-  optional, same rules enforced on update.
-- `Webhooks/DeploymentSiteMutatorTests` — no-op invariant.
-- `Finalizer/DeploymentSiteFinalizerTests` — success result + entity passthrough.
-- `Controller/DeploymentSiteControllerTests` — `ReconcileAsync` happy/failure paths and `DeletedAsync` no-status-update contract. The delete callback must not call `IKubernetesClient.UpdateStatusAsync` because the CR is already gone when KubeOps invokes it; a status-update there 404s and makes KubeOps retry the delete reconcile indefinitely.
-- `Watching/WatchFallbackKubernetesClientTests` — watch fallback to classic list+watch against a fake API server that refuses unversioned watches.
-- `Services/OperatorHubServiceTests` — `TenantCreatedAsync` / `TenantDeletedAsync` delegate to `IDeploymentSiteManager` and swallow exceptions.
-
-Reconcilers + Kubernetes resource managers (mocked at the abstraction boundary, not against the k8s SDK):
-
-- `Reconcilers/WorkloadReconcilerTests/` — see the [Helm Workload Reconciliation](reconcilers.md#helm-workload-reconciliation) section above for the test layout (deploy + undeploy + override-yaml builder).
-- `Services/DeploymentSiteManagerTests/` — auto-create/delete CR + broker secret, idempotency (no-op when already present), CR/Secret content. Mocks `IDeploymentSiteKubernetesGateway` (see below).
-- `Services/OperatorHubServiceTests/ExecuteAsyncTests` — early-return paths (AutoManagePools off, controller URI missing), client creation, on-connect registration + per-tenant pool creation, clean shutdown via `IHostedService.StopAsync`. Mocks `IOperatorHubClientFactory` to substitute the SignalR client (see below).
-
+- `Controller/DeploymentSiteControllerTests` pins that the `DeletedAsync` callback never calls
+  `IKubernetesClient.UpdateStatusAsync`: the CR is already gone when KubeOps invokes it, so a status
+  update 404s and KubeOps retries the delete reconcile indefinitely.
+- Reconciler and manager tests mock at the abstraction boundary, never against the Kubernetes SDK:
+  `IDeploymentSiteKubernetesGateway` for cluster calls and `IOperatorHubClientFactory` for the
+  SignalR client (both seams are described in [operator-hub.md](operator-hub.md)). The workload
+  reconciler test layout is in [reconcilers.md](reconcilers.md#helm-workload-reconciliation).
 
 ## Not yet covered
 

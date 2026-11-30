@@ -14,16 +14,19 @@ The operator can be configured via environment variables:
 | `OPERATOR__WATCHNAMESPACE` | Restricts the CR watcher to a single namespace. Required when multiple operator instances share one cluster (e.g. edge devices running one operator per target controller) so they don't race on each other's CRs. Leave empty to watch all namespaces. | _(empty — watch all)_ |
 | `OPERATOR__FORCECLASSICWATCH` | Starts the `DeploymentSite` watcher in classic mode (`resourceVersion=0` without bookmarks, served from the API server's watch cache; the cluster refuses bookmarks on a 0/empty resourceVersion) from the first request. The operator switches to this mode on its own, once and with a WARN, when the API server refuses the default watch with `the required storage feature RequestWatchProgress is disabled`; set this only to skip that detour on a cluster known to have the fault. | `false` |
 | `OPERATOR__DEPLOYMENTSITENAMESPACE` | Namespace where auto-created CRs and per-tenant broker secrets live. Helm releases default to the same namespace unless the chart overrides it. | `octo` |
-| `OPERATOR__COMMUNICATIONCONTROLLERURI` | Controller URI for auto-created CRs | _(required when AutoManagePools=true)_ |
-| `OPERATOR__DEFAULTDEPLOYMENTSITENAME` | Pool name for auto-created CRs | `default` |
+| `OPERATOR__COMMUNICATIONCONTROLLERURI` | SignalR endpoint of the Communication Controller (`/operatorHub`). Required in central **and** edge mode: without it the operator never registers its deployment sites. | _(required)_ |
 | `OPERATOR__INSTANCEPREFIX` | Instance prefix forwarded to workload pods via the Helm chart values | _(none)_ |
+| `OPERATOR__IMAGEREGISTRY` | Private container registry the cluster pulls workload images from, projected into each workload as `image.privateRegistry`. Leave empty when the cluster pulls from a public registry. | _(none)_ |
+| `OPERATOR__IRONOCRLICENSEKEY` | IronOCR licence key, injected as the secret-flagged `secrets.ironOcrLicenseKey` into the charts that read it (today the mesh adapter). Supply via `secretKeyRef`. Unset is supported: OCR then fails only when a document needs it. | _(none)_ |
+| `OPERATOR__DASH0WEBAUTHTOKEN` | Dash0 browser-RUM ingest token, injected as the secret-flagged `secrets.dash0WebAuthToken` into the browser frontend charts. Create it with the Ingesting permission only: browsers see this value. | _(none)_ |
+| `OPERATOR__DASH0__ENDPOINT` / `__DATASET` / `__ENVIRONMENT` | Non-secret Dash0 browser-RUM context, projected into every workload as `dash0.*`. | _(none)_ |
 | `OPERATOR__HELM__FORCECONFLICTS` | Adds `--force-conflicts` to `helm upgrade`, so a server-side apply takes ownership of fields held by another field manager instead of refusing. Only a hand-written `kubectl set …` / `kubectl patch` creates such a manager, and forcing past it overwrites those values on every deploy from then on — so this stays off unless an operator decides otherwise. The other remedy needs no flag: delete the Deployment and let the chart own it again. Never applied to the `--dry-run=server` pre-flight. | `false` |
 | `OPERATOR__ADAPTERIGNORECERTIFICATEVALIDATION` | Forwarded to workload pods via the Helm chart values (dev only) | `false` |
-| `OPERATOR__BROKERHOST` | RabbitMQ host for workload pods | _(required when AutoManagePools=true)_ |
+| `OPERATOR__BROKERHOST` | RabbitMQ host for workload pods | _(required when AutoManageDeploymentSites=true)_ |
 | `OPERATOR__BROKERVIRTUALHOST` | RabbitMQ virtual host | `/` |
 | `OPERATOR__BROKERPORT` | RabbitMQ port | `5672` |
-| `OPERATOR__BROKERUSER` | RabbitMQ username for broker secrets | _(required when AutoManagePools=true)_ |
-| `OPERATOR__BROKERPASSWORD` | RabbitMQ password for broker secrets | _(required when AutoManagePools=true)_ |
+| `OPERATOR__BROKERUSER` | RabbitMQ username for broker secrets | _(required when AutoManageDeploymentSites=true)_ |
+| `OPERATOR__BROKERPASSWORD` | RabbitMQ password for broker secrets | _(required when AutoManageDeploymentSites=true)_ |
 | `OPERATOR__ROOTCACERTIFICATE` | PEM-encoded root CA certificate (chain) the operator's own pod trusts (chart value `secrets.rootCa`, forwarded here from the chart's `{fullname}-ca` Secret). When set, injected as a plain-string `secrets.rootCa` value into every deployed workload, unconditionally — see below. | _(none)_ |
 | `OPERATOR__REPORTINGSERVICEURI` | Cluster-internal URI of the reporting service. Projected into each workload's Helm values as `reportingServiceUri`. | _(none)_ |
 | `OPERATOR__LLMGATEWAYURL` | Base URL of the AI service's central-key LLM gateway on this cluster. Projected into each workload's Helm values as `llmGatewayUrl`, the cluster default the mesh adapter renders as `OCTO_ADAPTER__LLMGATEWAYURL`. Lowest layer: a per-adapter ValueOverride (Path `llmGatewayUrl`) still wins. Set only where the gateway is open; empty = nothing projected, the central-key path fails closed. A value that is not an absolute http(s) URL without user info, query or fragment (the form the adapter accepts) is not projected either. Setting or changing it changes the desired state of every workload, so the next reconciliation redeploys each workload of the cluster once. | _(none)_ |
@@ -81,13 +84,13 @@ Operator:
 ```
 
 **Which tenant, and why it matters.** The operator is tenant-crossing: one process, one connection,
-every tenant's pools. `/operatorHub` is correspondingly *not* tenant-scoped — the controller gates it
+every tenant's deployment sites. `/operatorHub` is correspondingly *not* tenant-scoped — the controller gates it
 with `SystemCommunicationApiPolicy`, a plain `scope=octo_api` requirement that never asks which
 tenant the caller belongs to. `TenantId` therefore does not decide what the operator may do; it
 decides which tenant's `ClientStore` the identity service resolves `ClientId` in. Register the
 operator's client in the **system tenant** and name it here. Pinning the credential to one of the
 managed tenants would let a tenant delete take the whole fleet's credential with it — including the
-credential needed to tear that tenant's own pools down.
+credential needed to tear that tenant's own deployment sites down.
 
 Omitting `TenantId` is only safe for a client that is provably unmirrored: a
 `client_credentials` request without `acr_values` is refused with `invalid_request` as soon as the
@@ -106,7 +109,7 @@ the meantime.
 with credentials out **first**, read the controller's `LogOnly` warnings until no operator connection
 is listed as failing the policy any more, and only then set
 `OCTO_OPERATORHUBAUTHORIZATION__MODE=Enforce` on the controller. Arming it earlier disconnects every
-operator that has not been given a credential yet — central and edge alike — leaving all pools
+operator that has not been given a credential yet — central and edge alike — leaving all deployment sites
 unregistered and no workload deploys.
 
 ## Getting started as developer
@@ -162,11 +165,11 @@ To override (multi-NIC hosts, VPN-only setups), set either of:
 
 Run the operator in debug mode
 
-Apply secret and the pool to create a first communication:
+Apply the secret and the deployment site to create a first communication:
 ```bash
 kubectl create ns pool1
 kubectl -n pool1 apply -f ./src/scripts/test-cluster-secret-local.yaml
-kubectl -n pool1 apply -f ./src/scripts/test-cluster-pool-local.yaml
+kubectl -n pool1 apply -f ./src/scripts/test-cluster-deployment-site-local.yaml
 ```
 
 
@@ -193,5 +196,5 @@ dotnet build Octo.CommunicationOperator.sln -c DebugL
 dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj -c DebugL --no-build
 ```
 
-The test runner is opted into Microsoft.Testing.Platform via `global.json` at the repo root. See `CLAUDE.md` for details about the .NET 10 / MTP arguments.
+The test runner is opted into Microsoft.Testing.Platform via `global.json` at the repo root. See `AGENTS.md` and `docs/build-test-ci.md` for details about the .NET 10 / MTP arguments.
 

@@ -5,6 +5,10 @@ background: true
 
 # E2E Smoke Test — Central Operator Mode
 
+It runs after non-trivial changes in `OperatorHubService` or `DeploymentSiteManager`. The root-level
+`start-operator.ps1` is intentionally **not** named `octo-start.ps1`: that name would make `Start-Octo`
+launch the operator automatically, which stays opt-in.
+
 This runbook validates the central-operator code path end-to-end against a
 real local stack. Deploying a Cloud pool from the Refinery Studio triggers
 two things on the Communication Operator:
@@ -27,13 +31,13 @@ depend on.
 ```
 [Refinery Studio → POST {tenantId}/v1/pool/deploy?poolRtId=<id>]
             ↓
-[Controller DeploymentSiteService.DeployPoolAsync]
-            ↓  (only when RtPool.Environment == Cloud)
+[Controller DeploymentSiteService.DeployDeploymentSiteAsync]
+            ↓  (only when RtDeploymentSite.Environment == Cloud)
 [Controller /operatorHub SignalR push → DeploymentSiteDeployedAsync]
             ↓
 [OperatorHubService.DeploymentSiteDeployedAsync]
             ↓
-[DeploymentSiteManager.CreatePoolAsync(tenantId, poolName)]
+[DeploymentSiteManager.CreateDeploymentSiteAsync(tenantId, poolName)]
             ↓
 [real k8s API call via IDeploymentSiteKubernetesGateway]
             ↓
@@ -432,7 +436,7 @@ kubectl --context kind-kind get secret -n octo e2etest-e2e-nginx-octo-secrets
 
 If you delete the `e2etest` tenant from the OctoSystem context while it
 still has a deployed Cloud pool, the controller's `TenantManagementConsumer`
-calls `DeploymentSiteService.UndeployAllCloudPoolsAsync(tenantId)` in the
+calls `DeploymentSiteService.UndeployAllCloudDeploymentSitesAsync(tenantId)` in the
 `PreDeleteTenant` consumer. That fires a `WorkloadUndeployedAsync` event
 for every tracked workload, then a `DeploymentSiteUndeployedAsync` event for every
 Cloud pool of the tenant, so the operator cleans up its Helm releases,

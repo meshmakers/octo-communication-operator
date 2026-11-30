@@ -1,52 +1,52 @@
 ---
-description: "The /operatorHub SignalR connection: lifecycle, pool-registration retry, reverse-sync, the access token and the test seams."
+description: "The /operatorHub SignalR connection: lifecycle, deployment-site registration retry, reverse-sync, the access token and the test seams."
 applies_to: src/CommunicationOperator/Services/**
 ---
 
 # Operator Hub Connection - Design Notes
 
-`DeploymentSiteService.UnRegisterPoolAsync` (called from `DeploymentSiteController.DeletedAsync`) treats any `HubException` from the controller-side `UnregisterPoolOperatorAsync` call as a **soft failure** and only logs it. Reason: the CR is already gone when `DeletedAsync` fires, and during the tenant-delete cascade the tenant itself no longer exists at the controller — so the unregister roundtrip will respond with `TenantException`. Re-throwing would put the entity back in the KubeOps retry queue forever. The local connection is still stopped and the pool removed from `_pools` regardless.
+`DeploymentSiteService.UnRegisterDeploymentSiteAsync` (called from `DeploymentSiteController.DeletedAsync`) treats any `HubException` from the controller-side `UnregisterDeploymentSiteOperatorAsync` call as a **soft failure** and only logs it. Reason: the CR is already gone when `DeletedAsync` fires, and during the tenant-delete cascade the tenant itself no longer exists at the controller — so the unregister roundtrip will respond with `TenantException`. Re-throwing would put the entity back in the KubeOps retry queue forever. The local connection is still stopped and the deployment site removed from `_deploymentSites` regardless.
 
 ## OperatorHubService Lifecycle (Central + Edge)
 
-`OperatorHubService` (a `BackgroundService`) opens a SignalR connection to the Controller's `/operatorHub` **whenever `OPERATOR__COMMUNICATIONCONTROLLERURI` is configured** — required in both central and edge modes. Without this connection the operator's `IOperatorHubInvoker.RegisterDeploymentSiteAsync` no-ops, and pools registered through `DeploymentSiteController.ReconcileAsync` never reach the controller (the entity stays at `Unregistered` in the Studio UI). The previous early-return on `!AutoManagePools` was the cause of the regression where edge-cluster pools showed up as Unregistered indefinitely.
+`OperatorHubService` (a `BackgroundService`) opens a SignalR connection to the Controller's `/operatorHub` **whenever `OPERATOR__COMMUNICATIONCONTROLLERURI` is configured** — required in both central and edge modes. Without this connection the operator's `IOperatorHubInvoker.RegisterDeploymentSiteAsync` no-ops, and deployment sites registered through `DeploymentSiteController.ReconcileAsync` never reach the controller (the entity stays at `Unregistered` in the Studio UI). The previous early-return on `!AutoManageDeploymentSites` was the cause of the regression where edge-cluster deployment sites showed up as Unregistered indefinitely.
 
 `OPERATOR__AUTOMANAGEDEPLOYMENTSITES` is now a narrower flag — it only gates the **side effect of auto-creating / -deleting `DeploymentSite` CRs** in response to controller broadcasts:
 
-- `AutoManagePools=true` (central): `DeploymentSiteDeployedAsync` → `DeploymentSiteManager.CreateDeploymentSiteAsync` (creates the CR + broker secret, idempotent). `DeploymentSiteUndeployedAsync` → `DeleteDeploymentSiteAsync`. `RegisterOperatorAsync()` on (re)connect also fans out `CreatePoolAsync` for every already-deployed pool.
-- `AutoManagePools=false` (edge): `DeploymentSiteDeployedAsync` / `DeploymentSiteUndeployedAsync` log + return without touching `IDeploymentSiteManager`, **and** the `RegisterOperatorAsync()` reconnect fan-out is gated by the same flag. The latter gate is load-bearing: without it, every edge-operator pod restart would materialize a CR + broker secret for every Cloud pool the controller knows about, and the operator would then `RegisterDeploymentSiteAsync` them — putting workload-deploy events on a route that also lands on the edge cluster. CRs on the edge cluster are managed manually or by an external system.
+- `AutoManageDeploymentSites=true` (central): `DeploymentSiteDeployedAsync` → `DeploymentSiteManager.CreateDeploymentSiteAsync` (creates the CR + broker secret, idempotent). `DeploymentSiteUndeployedAsync` → `DeleteDeploymentSiteAsync`. `RegisterOperatorAsync()` on (re)connect also fans out `CreateDeploymentSiteAsync` for every already-deployed deployment site.
+- `AutoManageDeploymentSites=false` (edge): `DeploymentSiteDeployedAsync` / `DeploymentSiteUndeployedAsync` log + return without touching `IDeploymentSiteManager`, **and** the `RegisterOperatorAsync()` reconnect fan-out is gated by the same flag. The latter gate is load-bearing: without it, every edge-operator pod restart would materialize a CR + broker secret for every Cloud deployment site the controller knows about, and the operator would then `RegisterDeploymentSiteAsync` them — putting workload-deploy events on a route that also lands on the edge cluster. CRs on the edge cluster are managed manually or by an external system.
 
-Either way, the workload-deploy path (`WorkloadDeployedAsync` → `WorkloadReconciler.DeployAsync`) and the pool register/unregister round-trip from `DeploymentSiteController.ReconcileAsync` go through the same SignalR client.
+Either way, the workload-deploy path (`WorkloadDeployedAsync` → `WorkloadReconciler.DeployAsync`) and the deployment site register/unregister round-trip from `DeploymentSiteController.ReconcileAsync` go through the same SignalR client.
 
-The connection is auto-reconnecting via `OperatorHubClient`. Failures from the pool manager and workload reconciler are logged but **not propagated** so that one bad event cannot break the hub connection.
+The connection is auto-reconnecting via `OperatorHubClient`. Failures from the deployment site manager and workload reconciler are logged but **not propagated** so that one bad event cannot break the hub connection.
 
-## Pool-Registration Retry Loop
+## Deployment-Site Registration Retry Loop
 
-A pool registration the **controller rejects while the SignalR connection
+A deployment-site registration the **controller rejects while the SignalR connection
 stays alive** used to be logged and forgotten: the reconnect callback is the
 only re-registration trigger, and it only fires when the connection drops.
 Observed on a production cluster: all pods restarted together, the operator reconnected
 while the controller's CkCache was still importing tenant models,
 `RegisterDeploymentSiteAsync` threw `CommunicationRepositoryException` once — and the
-pool stayed orphaned until the next pod restart. The controller then dropped
-every workload deploy/undeploy for that pool ("No operator currently owns
-pool ...", queued controller-side).
+deployment site stayed orphaned until the next pod restart. The controller then dropped
+every workload deploy/undeploy for that deployment site ("No operator currently owns
+deployment site ...", queued controller-side).
 
-`OperatorHubService.RetryPoolRegistrationLoopAsync` closes the gap:
+`OperatorHubService.RetryDeploymentSiteRegistrationLoopAsync` closes the gap:
 
 - Started once in `ExecuteAsync`, runs for the service lifetime, cadence
-  `OperatorOptions.PoolRegistrationRetrySeconds` (default 30, fractional
+  `OperatorOptions.DeploymentSiteRegistrationRetrySeconds` (default 30, fractional
   values allowed for tests, `<= 0` disables with a warning).
-- Each tick (only while `client.IsAlive`): registers every owned pool with
-  `IsRegistered == false`, flips the flag on success, and fires the per-pool
-  reverse-sync (`ReportDeployedPoolAsync`) so a drifted `DeploymentState` is
+- Each tick (only while `client.IsAlive`): registers every owned deployment site with
+  `IsRegistered == false`, flips the flag on success, and fires the per-site
+  reverse-sync (`ReportDeployedDeploymentSiteAsync`) so a drifted `DeploymentState` is
   restored. Failures are logged and retried on the next tick.
 - The reconnect callback now calls `DeploymentSiteService.ResetRegistrationState()`
-  **before** replaying registrations — a pool registered on a previous
+  **before** replaying registrations — a deployment site registered on a previous
   connection that fails re-registration would otherwise keep a stale
   `IsRegistered=true` and be invisible to the retry loop.
 
-Registration is idempotent on the controller (`RegisterPoolForConnection`
+Registration is idempotent on the controller (`RegisterDeploymentSiteForConnection`
 is a set-add; the state write is guarded), so a retry racing a reconnect
 replay is harmless.
 
@@ -76,7 +76,7 @@ the entry of the deleted site came back as a zombie no CR backed. Since then:
   operator rollout.
 
 Tests: `Services/OperatorHubServiceTests/RegistrationRetryTests` —
-rejected-on-connect recovers via retry, recovery fires the per-pool
+rejected-on-connect recovers via retry, recovery fires the per-site
 reverse-sync, connect callback resets registration state, `<= 0` disables
 the loop.
 
@@ -85,39 +85,39 @@ the loop.
 
 After the operator has re-registered every owned `DeploymentSite` CR
 with the controller (the `RegisterDeploymentSiteAsync` loop in `onReconnect`), a
-**Cloud operator** (`AutoManagePools=true`) follows up with one call to
+**Cloud operator** (`AutoManageDeploymentSites=true`) follows up with one call to
 `IOperatorHub.ReportDeployedStateAsync(reports)` carrying the set of
-pools it currently has CRs for. The controller restores
-`DeploymentState=Deployed` on any pool whose state drifted while the
+deployment sites it currently has CRs for. The controller restores
+`DeploymentState=Deployed` on any deployment site whose state drifted while the
 operator was offline (e.g. controller restart between deploys lost the
 in-memory `OperatorConnectionManager` tracking) and rebuilds the
-per-connection pool registration so undeploy fan-out keeps working.
+per-connection deployment site registration so undeploy fan-out keeps working.
 
 **Two coupled paths run the reverse-sync:**
 
 1. **Bulk on reconnect** (`OperatorHubService.onReconnect`): captures
-   the snapshot of `poolService.GetPools()` when the SignalR connect
+   the snapshot of `DeploymentSiteService.GetDeploymentSites()` when the SignalR connect
    callback fires and sends them all in one call. Works for the
    *controller-restart* case where the operator's KubeOps cache was
-   never torn down — every CR is in `_pools` by the time the callback
+   never torn down — every CR is in `_deploymentSites` by the time the callback
    runs.
-2. **Per-pool on register** (`DeploymentSiteService.RegisterDeploymentSiteAsync` →
-   `IOperatorHubInvoker.ReportDeployedPoolAsync`): every CR reconcile
-   that registers a pool also fires a single-pool reverse-sync. Closes
-   the *operator-restart* race where KubeOps populates `_pools`
+2. **Per-site on register** (`DeploymentSiteService.RegisterDeploymentSiteAsync` →
+   `IOperatorHubInvoker.ReportDeployedDeploymentSiteAsync`): every CR reconcile
+   that registers a deployment site also fires a single-site reverse-sync. Closes
+   the *operator-restart* race where KubeOps populates `_deploymentSites`
    AFTER the bulk callback already ran: CRs discovered later than the
    snapshot would otherwise miss their restore window and stay stuck
-   at whatever drifted state the controller had on them. Per-pool is
+   at whatever drifted state the controller had on them. Per-site is
    idempotent on the controller side (restore-only-when-changed) so the
    double coverage doesn't spam audit events.
 
 Gating:
 
-- `AutoManagePools=false` (edge): the operator skips the call entirely.
+- `AutoManageDeploymentSites=false` (edge): the operator skips the call entirely.
   The controller-side handler rejects edge operators with a typed
   `HubException` anyway — skipping at the source avoids an avoidable
   error audit event on every reconnect.
-- Owned-pool list empty (fresh install): skip the call. Sending an
+- Owned-site list empty (fresh install): skip the call. Sending an
   empty report is a valid no-op on the controller but adds round-trip
   cost and log noise.
 - Call failure (e.g. controller on an older build that doesn't know
@@ -127,7 +127,7 @@ Gating:
 
 Workloads are **not yet covered** by the reverse-sync: the operator has
 no persistent helm-release-to-workload-rtId mapping that survives a pod
-restart, so each pool report ships with an empty `WorkloadRtIds[]`. The
+restart, so each deployment site report ships with an empty `WorkloadRtIds[]`. The
 controller-side restore handles empty lists cleanly. Future work: track
 workload rtIds via a label on the helm release secret (helm 3.13+
 `--labels`) or on the operator-owned `{release}-octo-secrets` Secret so
@@ -136,7 +136,7 @@ the operator can read them back at startup. See
 
 Tests:
 - `Services/OperatorHubServiceTests/ReverseSyncTests` — Cloud with owned
-  pools sends report, edge does NOT call, empty owned-pool list skips
+  deployment sites sends report, edge does NOT call, empty owned-site list skips
   the call, `ReportDeployedStateAsync` failure is logged but doesn't
   crash the connect callback.
 
@@ -215,4 +215,4 @@ Tests use `client.When(c => c.EnableReconnect(...)).Do(_ => tcs.TrySetResult())`
 - the `Exists`-via-404 idiom requires throwing `HttpOperationException` with a fake `HttpResponseMessageWrapper`,
 - assertions then have to target the underlying `*WithHttpMessagesAsync` method names rather than the readable extension API.
 
-The `IDeploymentSiteKubernetesGateway` interface (in `Services/`) collapses that surface to six methods: `DeploymentSiteExistsAsync`, `CreateDeploymentSiteAsync`, `DeleteDeploymentSiteAsync`, `SecretExistsAsync`, `CreateSecretAsync`, `DeleteSecretAsync`. The implementation `DeploymentSiteKubernetesGateway` keeps every k8s-SDK quirk (404 → `false`, extension-method routing, CRD group/version/plural constants) in one place. Add new k8s calls to the interface — don't reach back into `IKubernetes` from elsewhere.
+The `IDeploymentSiteKubernetesGateway` interface (in `Services/`) collapses that surface to the calls the operator needs: DeploymentSite and Secret exists / create / delete, the Secret creation timestamp, scaling and replica reads by instance label, and owner-reference reads and writes. The implementation `DeploymentSiteKubernetesGateway` keeps every k8s-SDK quirk (404 → `false`, extension-method routing, CRD group/version/plural constants) in one place. Add new k8s calls to the interface — don't reach back into `IKubernetes` from elsewhere.

@@ -171,7 +171,7 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
 2. User clicks "Deploy Pool" (existing flow) OR explicitly deploys a single workload
    (new: "Deploy Workload" context menu action).
 
-3. Controller PoolService.DeployPoolAsync:
+3. Controller DeploymentSiteService.DeployDeploymentSiteAsync:
    - Sets DeploymentState=Deployed on the Pool (existing).
    - Enumerates managed workloads of the Pool.
    - For each Cloud workload, sends WorkloadDeployedAsync(tenantId, workloadDto)
@@ -186,7 +186,7 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
      swapped for secretKeyRef placeholders).
    - Creates the {release}-octo-secrets K8s Secret if any IsSecret values exist.
    - helm upgrade --install {tenant}-{workloadName} {chart} --version {v} -f values.yaml
-       --namespace {poolNamespace}.
+       --namespace {deploymentSiteNamespace}.
    - Reports back via PoolHub.UpdateWorkloadDeploymentStateAsync(workloadRtId, state).
 
 5. Studio refetches the pool, the workload shows DeploymentState = Deployed.
@@ -199,7 +199,7 @@ Mirror of deploy. Operator runs `helm uninstall {release}` and `kubectl delete s
 ### Tenant Delete Cascade
 
 Already in place from the previous fix — the controller's
-`UndeployAllCloudPoolsAsync` notifies the operator. New: when the pool is
+`UndeployAllCloudDeploymentSitesAsync` notifies the operator. New: when the pool is
 torn down, the operator additionally enumerates all managed workloads of
 the pool and `helm uninstall`s each.
 
@@ -233,7 +233,7 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 1. `HelmRepositoryService` (CRUD over GraphQL/REST).
 2. `WorkloadEncryptionService` — AES-256-GCM, master key from `OCTO_HELM_SECRET_KEY`.
 3. `ApplicationService` (CRUD over GraphQL).
-4. Extend `PoolService.DeployPoolAsync` to walk managed workloads, build per-workload DTOs, decrypt secrets, fire `WorkloadDeployedAsync`.
+4. Extend `DeploymentSiteService.DeployDeploymentSiteAsync` to walk managed workloads, build per-workload DTOs, decrypt secrets, fire `WorkloadDeployedAsync`.
 5. Tests: encryption round-trip, workload DTO assembly.
 
 **Exit criteria:** Operator receives `WorkloadDeployedAsync` calls with fully-resolved values; operator still stubs the actual helm work.
@@ -270,14 +270,14 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 ### Phase 5 — Documentation + Smoke Test
 
 1. Update `octo-communication-operator/docs/E2E-SMOKE-TEST.md` to cover the Helm deploy flow.
-2. Update per-repo CLAUDE.md files (CK model section, Operator reconciler section, Studio form patterns).
+2. Update the per-repo agent instruction files (AGENTS.md) (CK model section, Operator reconciler section, Studio form patterns).
 3. Add a runbook: "How to publish a new Helm chart version and roll it out."
 
 ## Open Questions / TODOs
 
 - **HelmRepositoryConfiguration scoping** is tenant-scoped per the decision above. When the Variables feature lands, we'll add a system-scope config that tenants can opt into instead of providing their own.
 - **Chart contract for secrets**: every chart we deploy must support `secretKeyRef` for secret-flagged values. Captured separately in `project-helm-chart-secret-contract.md` (memory) — TODO before the Phase-3 E2E test.
-- **Multiple replicas of the operator**: tracking of `OperatorConnectionManager.GetDeployedPools()` is process-local. Pre-existing TODO; not introduced by this refactor.
+- **Multiple replicas of the operator**: tracking of `OperatorConnectionManager.GetDeployedDeploymentSites()` is process-local. Pre-existing TODO; not introduced by this refactor.
 
 ## References
 

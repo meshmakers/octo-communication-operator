@@ -153,7 +153,7 @@ would turn "could not read this" into a pin that changes what is running.
 its replica count.** That is the point, and it is also what the controller already claims to do — it
 sends `replicaCount = MinReplicas` for an adapter pool on the grounds that "everything above that is a
 scaling decision … so a scaled-up pool is not reverted by the next unrelated reconcile"
-(`DeploymentSiteService.AppendAdapterPoolMemberOverrides`), which before this fix it *was*, and since
+(controller-side `DeploymentSiteService.AppendAdapterPoolMemberOverrides`), which before this fix it *was*, and since
 Helm 4 could not even be. An **adapter pool** therefore keeps the size its lease scheduler scaled it
 to; `MinReplicas`/`MaxReplicas` are enforced where scale requests are (controller-side
 `WorkloadLifecycleService` clamps every request into the range), which is one place rather than two

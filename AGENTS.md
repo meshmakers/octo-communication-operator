@@ -4,33 +4,29 @@ Instructions for coding agents in this repository. Detail lives in `docs/`; read
 
 ## What this repo is
 
-The **Octo Communication Operator** is a Kubernetes operator that manages mesh adapter deployments via the [KubeOps](https://github.com/buehler/dotnet-operator-sdk) framework. It watches `DeploymentSite` custom resources and, optionally, connects to the Communication Controller via SignalR to receive tenant lifecycle events and auto-create/auto-delete `DeploymentSite` CRs.
+A Kubernetes operator (KubeOps, .NET 10) that reconciles `DeploymentSite` custom resources into Helm
+releases for mesh Adapters and Applications and talks to the Communication Controller over the SignalR
+`/operatorHub`.
 
-It supports two deployment modes:
-
-- **Edge deployment**: the operator runs on a remote edge cluster. `DeploymentSite` CRs are managed manually (or by an external system); the operator only reconciles existing CRs into adapter deployments and services. When multiple operator instances share one edge cluster (one per target controller), each must set `OPERATOR__WATCHNAMESPACE` so they only reconcile CRs in their own namespace and don't race on each other's resources.
-- **Central deployment**: the operator runs alongside the Communication Controller in the same cluster. With `OPERATOR__AUTOMANAGEDEPLOYMENTSITES=true` it connects to the Controller's `/operatorHub` SignalR hub and creates/deletes `DeploymentSite` CRs and broker secrets in response to `TenantCreated` / `TenantDeleted` events.
-
-### Solution Layout
+- The CRD ships from `octo-helm-core` (`octo-mesh-crds` chart). Do not add or edit CRD YAML here;
+  regenerate with the command in `README.md` -> "Generate CRD and deployment files".
+- `V1DeploymentSiteEntity`, group `octo-mesh.meshmakers.io`, version `v1`. The spec carries `TenantId`
+  and `DeploymentSiteRtId`; everything else comes from `OperatorOptions`.
+- There is no raw-Kubernetes adapter reconciler. Every Adapter and Application is deployed as a Helm release
+  by `WorkloadReconciler`.
+- Central mode (`OPERATOR__AUTOMANAGEDEPLOYMENTSITES=true`) auto-creates and deletes the CRs and the broker
+  secrets; edge mode (`false`) does not, and several edge operators on one cluster each set
+  `OPERATOR__WATCHNAMESPACE`. `OPERATOR__COMMUNICATIONCONTROLLERURI` is required in **both** modes: the
+  SignalR connection is not gated on `AutoManageDeploymentSites`, only the CR side effect is.
 
 ```
-Octo.CommunicationOperator.sln
-├── src/CommunicationOperator/                Operator host (ASP.NET Core, Microsoft.NET.Sdk.Web)
-│   ├── Common/        DictionaryExtensions, OperatorLog (LoggerMessage source-gen)
-│   ├── Controller/    HTTP controllers (DeploymentSite, Diagnostics)
-│   ├── Entities/      V1DeploymentSiteEntity (CRD-mapped)
-│   ├── Finalizer/     DeploymentSiteFinalizer
-│   ├── Models/        Pool, K8Pool, PoolDescriptor (DTO-side models)
-│   ├── Options/       OperatorOptions (configuration binding)
-│   ├── Reconcilers/   WorkloadReconciler (Helm-based deploy for Adapters + Applications)
-│   ├── Services/      DeploymentSiteManager, OperatorHubService, DeploymentSiteService, DiagnosticsService
-│   ├── Webhooks/      DeploymentSiteValidator, DeploymentSiteMutator (admission webhooks)
-│   └── scripts/       kind cluster bootstrap scripts
-└── tests/CommunicationOperator.Tests/        Unit tests (TUnit + NSubstitute)
+src/CommunicationOperator/   operator host (ASP.NET Core)
+  Controller/  Entities/  Finalizer/  Webhooks/     the CR, its reconcile callback, finalizer, admission
+  Reconcilers/  Helm/  Diagnostics/  Watching/      Helm deploy, field-ownership, pre-flight, watch fallback
+  Services/                                         hub connection, CR/secret manager, cluster gateway
+  Options/  Models/  Common/                        OperatorOptions and shared helpers
+tests/CommunicationOperator.Tests/                  TUnit + NSubstitute, mirrors src/
 ```
-
-The CRD is shipped from the `octo-helm-core` repository (`octo-mesh-crds` chart), not from this repo. Generation of CRD YAMLs is documented in `README.md` ("Generate CRD and deployment files").
-
 
 ## Read before you change
 
@@ -49,53 +45,68 @@ The CRD is shipped from the `octo-helm-core` repository (`octo-mesh-crds` chart)
 | `src/CommunicationOperator/Reconcilers/**`, `src/CommunicationOperator/Diagnostics/**` | `docs/workload-lifecycle.md` |
 <!-- <<< end generated: routing -->
 
-Background, not path-triggered: `docs/DEPLOYMENT-MANAGEMENT-CONCEPT.md` and `docs/E2E-SMOKE-TEST.md`.
+Background, not path-triggered: `docs/DEPLOYMENT-MANAGEMENT-CONCEPT.md` (CK model and deploy contract) and
+`docs/E2E-SMOKE-TEST.md` (the manual runbook; "Before you commit" says when to run it). The `/operatorHub`
+contract itself lives in `octo-communication-controller-services/AGENTS.md`.
 
 ## Build & test
 
 ```bash
-# DebugL = local development with monorepo NuGet packages (see /CLAUDE.md for build configurations)
+# DebugL = local development against the monorepo NuGet cache at ../nuget/
 dotnet build Octo.CommunicationOperator.sln -c DebugL
 
-# Canonical: same form the Azure Pipeline runs.
-# The `--` separates SDK args from Microsoft.Testing.Platform args.
+# Canonical: the same form the pipeline runs. The `--` separates SDK arguments from
+# Microsoft.Testing.Platform arguments.
 dotnet test --solution Octo.CommunicationOperator.sln -c DebugL -- --report-trx --report-trx-filename test-results.trx
 
 # Quick form during development (no TRX, no build):
 dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj -c DebugL --no-build
 
-# Run a specific test class
+# One test class
 dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj -c DebugL --no-build -- \
     --treenode-filter "/*/*/DeploymentSiteValidatorTests/*"
 ```
 
+`dotnet test` runs through Microsoft.Testing.Platform (`global.json` sets
+`"test": { "runner": "Microsoft.Testing.Platform" }`; the VSTest path is rejected on the .NET 10 SDK).
+When you edit a command, pass the project or solution as a flag (`--project` / `--solution`, a positional
+argument is rejected) and put reporter and filter arguments after `--`.
 
 ## Before you commit
 
-1. `dotnet build Octo.CommunicationOperator.sln -c DebugL` succeeds with zero warnings (`TreatWarningsAsErrors=true`).
-2. The test runner above completes with all tests passing.
-3. Documentation (`README.md`, this `CLAUDE.md`, `docs/DEPLOYMENT-MANAGEMENT-CONCEPT.md`) is updated for any change in behavior or structure.
-
-Manual end-to-end validation of the central-operator path lives at
-`docs/E2E-SMOKE-TEST.md`. It uses the `octo-tools` PowerShell modules
-(`Install-OctoKubernetes`, `Start-Octo`) plus `start-operator.ps1` at the
-repo root to bring up the full stack (Mongo, RabbitMQ, kind, all backend
-services, operator) and triggers the lifecycle via `octo-cli`. Run it after
-non-trivial changes in `OperatorHubService` or `DeploymentSiteManager`.
-
-`start-operator.ps1` is intentionally **not** named `octo-start.ps1` — that
-would cause `Start-Octo` to launch the operator automatically, which we want
-to keep opt-in for now.
-
-
-- `docs/E2E-SMOKE-TEST.md` — manual smoke-test runbook (see above).
-- `docs/DEPLOYMENT-MANAGEMENT-CONCEPT.md` — long-form design notes for application deployment management and version lifecycle (Helm-only deployment, `ManuallyDeployed` state).
-- Monorepo root `CLAUDE.md` — global build configurations, multi-tenancy, naming conventions.
-- `octo-communication-controller-services/CLAUDE.md` — counterpart on the controller side; the SignalR `/operatorHub` contract lives there.
+1. `dotnet build Octo.CommunicationOperator.sln -c DebugL` succeeds with zero warnings
+   (`TreatWarningsAsErrors=true`).
+2. The canonical test run reports 0 failed.
+3. Update the docs the change touches:
+   - a configuration key: the table in `README.md` and `docs/configuration.md`
+   - reconciler or Helm behaviour: `docs/reconcilers.md`, `docs/workload-lifecycle.md`
+   - hub, registration or token behaviour: `docs/operator-hub.md`
+   - `OperatorHubService` or `DeploymentSiteManager`: also run `docs/E2E-SMOKE-TEST.md`
+4. If you touched `AGENTS.md` or a file in `docs/`: `Test-OctoAgentDocs -Fix` reports 0 errors. It rewrites
+   the generated routing table, so run it before you stage, not after.
 
 ## Rules
 
-- `Nullable=enable`, `TreatWarningsAsErrors=true`, `LangVersion=latestmajor` (inherited from `Directory.Build.props`).
-- `EnablePreviewFeatures=true` on both the operator project and the test project (KubeOps annotations).
-- Target framework: `net10.0`.
-- Three build configurations: `Debug`, `Release`, `DebugL` — DebugL pulls Octo NuGet packages from the monorepo's `../nuget/` cache. Both `CommunicationOperator.csproj` and `CommunicationOperator.Tests.csproj` declare all three configurations; the .sln maps each one straight through.
+- **Do not add `[Authorize]` or `[ApiVersion]`; gate new HTTP endpoints by remote address.** `Program.cs`
+  registers no authentication scheme and no API-versioning services, so `[Authorize]` does not protect an
+  endpoint, it makes every request fail with `InvalidOperationException: No authenticationScheme was
+  specified`. Copy the loopback check of `DiagnosticsController` (unmap IPv4-mapped IPv6, treat a missing
+  remote address as not loopback). Behind it: `Program.cs:105-108` (no `AddAuthentication`),
+  `Controller/DiagnosticsController.cs:83`, `DiagnosticsControllerTests.cs:86`. Exception: a change that
+  also brings an authority, an OIDC client and a bearer scheme.
+- **Patch objects that Helm also manages only through `IDeploymentSiteKubernetesGateway`, and name the field
+  manager.** An unnamed write is recorded as manager `unknown`: Helm's next server-side apply then reports a
+  conflict on a field the operator itself wrote, and the diagnosis blames a person who never touched it.
+  Behind it: `Services/DeploymentSiteKubernetesGateway.cs:70` (`FieldManagerName`), `:90`,
+  `ScaledWorkloadRedeployKindE2ETests.cs:288`. Exception: reads, and writes to fields no chart renders
+  (the owner-reference patch at `:172`, `metadata.ownerReferences` only).
+- **Never let an exception escape a SignalR hub callback.** Log it and report it in the acknowledgement; one
+  bad event must not drop the connection that carries every other deployment site. Behind it:
+  `Services/OperatorHubService.cs:510`, `:559`, `WorkloadDeployedAsyncTests.cs:74`,
+  `DeploymentSiteDeployedAsyncTests.cs:41`. Exception: none; `UnRegisterDeploymentSiteAsync` is a soft
+  failure for the same reason.
+- **An adapter pool never receives the shared data-store credentials or the SECRET key ring**, whatever the
+  workload entity says. A pool member runs work for tenants other than its owner, and a standing credential
+  to all of them defeats the per-tenant lease. The controller refuses the same on its side; keep both gates.
+  Behind it: `Reconcilers/WorkloadReconciler.cs:1034`, `AppendClusterSecretsTests.cs:210`. Exception: none
+  until a per-tenant CrateDB user exists.

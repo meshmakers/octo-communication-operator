@@ -39,7 +39,7 @@ consequences, both easy to get wrong:
     `Asp.Versioning` into an operator that publishes no API surface.
   - Tests: `tests/CommunicationOperator.Tests/Controller/DiagnosticsControllerTests.cs`.
 - **Outbound, the operator can now send a credential** — see
-  [Operator Hub Authentication](operator-hub.md#operator-hub-authentication) below. It used to send none at
+  [Operator Hub Authentication](operator-hub.md#operator-hub-authentication) . It used to send none at
   all: `OperatorHubClientFactory` handed `OperatorHubClient` a freshly constructed, never-populated
   `ServiceClientAccessToken`, and `SignalRClient.CreateHubConnection` in **octo-sdk** set the literal
   `Authorization: Bearer your-access-token` under a `// TODO: Handle authentication`.
