@@ -35,7 +35,7 @@ Entity (System)
         │     │                                     HelmRepository → HelmRepositoryConfiguration
         │     ├── Adapter                          (adapter-specific attributes stay)
         │     └── Application (NEW)                Hostname (optional, override default)
-        ├── Pool                                   Manages → DeployableWorkload (widen from Adapter)
+        ├── DeploymentSite                                 Manages → DeployableWorkload (widen from Adapter)
         └── Pipeline
 ```
 
@@ -91,18 +91,18 @@ Tenant-scoped, like every other `*Configuration` subtype today. Workloads in ten
 
 **`HelmChannel`** — `Dev (0)`, `Release (1)`.
 
-### Pool ↔ Workload association
+### DeploymentSite ↔ Workload association
 
-`Pool` currently has `Manages → Adapter`. We widen the target to `DeployableWorkload` so a Pool can manage both Adapters and Applications.
+`DeploymentSite` currently has `Manages → Adapter`. We widen the target to `DeployableWorkload` so a DeploymentSite can manage both Adapters and Applications.
 
 ```yaml
-# types/pool.yaml
+# DeploymentSite type definition
 associations:
 - id: ${this}/Manages
   targetCkTypeId: ${this}/DeployableWorkload  # was: ${this}/Adapter
 ```
 
-CK runtime supports polymorphic associations — listing a Pool's managed workloads returns a mixed collection of `RtAdapter` + `RtApplication`. Consumers (Studio, Operator) discriminate by `ckTypeId`.
+CK runtime supports polymorphic associations — listing a DeploymentSite's managed workloads returns a mixed collection of `RtAdapter` + `RtApplication`. Consumers (Studio, Operator) discriminate by `ckTypeId`.
 
 ### Model version bump
 
@@ -166,17 +166,17 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
 
 ```
 1. User creates / updates an Adapter or Application entity in OctoMesh (Studio GraphQL).
-   The entity belongs to a Pool. The Pool has Environment = Cloud.
+   The entity belongs to a DeploymentSite. The DeploymentSite has Environment = Cloud.
 
-2. User clicks "Deploy Pool" (existing flow) OR explicitly deploys a single workload
+2. User clicks "Deploy deployment site" (existing flow) OR explicitly deploys a single workload
    (new: "Deploy Workload" context menu action).
 
 3. Controller DeploymentSiteService.DeployDeploymentSiteAsync:
-   - Sets DeploymentState=Deployed on the Pool (existing).
-   - Enumerates managed workloads of the Pool.
+   - Sets DeploymentState=Deployed on the DeploymentSite (existing).
+   - Enumerates managed workloads of the DeploymentSite.
    - For each Cloud workload, sends WorkloadDeployedAsync(tenantId, workloadDto)
      to connected operators via OperatorConnectionManager. The DTO carries:
-       * tenantId, poolName, workloadName, workloadType (Adapter|Application)
+       * tenantId, deploymentSiteRtId, workloadRtId, workloadName, workloadType (Adapter|Application)
        * chartName, chartVersion, registryUri (resolved from HelmRepositoryConfiguration)
        * valuesYaml, valueOverrides (with secrets already decrypted server-side)
 
@@ -185,11 +185,11 @@ For private GitHub Pages, `Username` + `Password` flow into `--username` / `--pa
    - Writes effective values to a temp file (Yaml merged with overrides, secrets
      swapped for secretKeyRef placeholders).
    - Creates the {release}-octo-secrets K8s Secret if any IsSecret values exist.
-   - helm upgrade --install {tenant}-{workloadName} {chart} --version {v} -f values.yaml
+   - helm upgrade --install {tenantId}-{workloadRtId} {chart} --version {v} -f values.yaml
        --namespace {deploymentSiteNamespace}.
-   - Reports back via PoolHub.UpdateWorkloadDeploymentStateAsync(workloadRtId, state).
+   - Reports back over the operator hub with ReportWorkloadDeploymentStatusAsync (WorkloadDeploymentStatusDto).
 
-5. Studio refetches the pool, the workload shows DeploymentState = Deployed.
+5. Studio refetches the deployment site, the workload shows DeploymentState = Deployed.
 ```
 
 ### Workload Undeploy
@@ -199,9 +199,9 @@ Mirror of deploy. Operator runs `helm uninstall {release}` and `kubectl delete s
 ### Tenant Delete Cascade
 
 Already in place from the previous fix — the controller's
-`UndeployAllCloudDeploymentSitesAsync` notifies the operator. New: when the pool is
+`UndeployAllCloudDeploymentSitesAsync` notifies the operator. New: when the deployment site is
 torn down, the operator additionally enumerates all managed workloads of
-the pool and `helm uninstall`s each.
+the deployment site and `helm uninstall`s each.
 
 ## Implementation Phases
 
@@ -217,14 +217,14 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
    - New record `ValueOverride`.
    - New types: `HelmRepositoryConfiguration`, `DeployableWorkload`, `Application`.
    - Refactor `Adapter`: now derives from `DeployableWorkload`, drops `ImageName` / `ImageVersion`.
-   - Widen `Pool.Manages` to target `DeployableWorkload`.
+   - Widen `DeploymentSite.Manages` to target `DeployableWorkload`.
 2. SDK DTOs:
    - `WorkloadDeployedDto`, `WorkloadUndeployedDto` (carry chart + values).
    - `ValueOverrideDto` (`{ Path, Value, IsSecret }`).
    - Extend `IOperatorHubCallbacks` with `WorkloadDeployedAsync` / `WorkloadUndeployedAsync`.
 3. Build + push.
 
-**Exit criteria:** All consumers compile against new model; no UI yet. Existing pools/adapters still deploy via the old path (no Helm code yet → operator stubs the new callbacks).
+**Exit criteria:** All consumers compile against new model; no UI yet. Existing deployment sites/adapters still deploy via the old path (no Helm code yet → operator stubs the new callbacks).
 
 ### Phase 2 — Controller-side: HelmRepository CRUD + Encryption
 
@@ -250,7 +250,7 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 6. The old `AdapterReconciler` raw-K8s code path has been removed. ✅
 7. E2E run-through: kind cluster, OCI registry (use `ghcr.io` test repo), validate one Adapter chart + one Application chart deploys.
 
-**Exit criteria:** Pool deploy / undeploy works end-to-end via Helm. `kubectl get all -n octo` shows Helm-released resources, not operator-built ones.
+**Exit criteria:** DeploymentSite deploy / undeploy works end-to-end via Helm. `kubectl get all -n octo` shows Helm-released resources, not operator-built ones.
 
 ### Phase 4 — Studio UI
 
@@ -258,12 +258,12 @@ Five phases. Each phase is committable on its own and leaves the system in a wor
 
 1. `HelmRepositoryConfiguration` form (analogous to existing `*ConfigurationForm`s).
 2. `Application` list + form. Form has:
-   - Basic fields (Name, Description, Pool, HelmRepository, ChartName, ChartVersion).
+   - Basic fields (Name, Description, DeploymentSite, HelmRepository, ChartName, ChartVersion).
    - `ValuesYaml` editor (monaco / codemirror, YAML mode + file upload).
    - `ValueOverrides` table editor (Path / Value / IsSecret column; rows addable/removable).
    - Secret fields rendered as `••••••••` after save.
 3. Adapter form: drop `ImageName` / `ImageVersion`, add the same Helm fields shared with Application (component reuse).
-4. Pool list: existing Deployment column already shows aggregate state.
+4. DeploymentSite list: existing Deployment column already shows aggregate state.
 
 **Exit criteria:** Full create / edit / deploy / undeploy / delete workflow from the UI for both Adapters and Applications.
 

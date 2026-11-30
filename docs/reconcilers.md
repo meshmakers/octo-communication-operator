@@ -163,6 +163,14 @@ rows of the table above plus the pre-flight pinning) and the
      the matching env blocks. The key ring is emitted in ordinal key-id order so the rendered values,
      and with them the Helm release, stay stable across reconciles.
 
+  **Obligation: an adapter pool never receives the shared data-store credentials or the SECRET key ring**,
+  whatever the workload entity says. A pool member runs work for tenants other than its owner, and a
+  standing credential to all of them defeats the per-tenant lease. Two gates, one per repository, because
+  either alone is one edit from silence: `Reconcilers/WorkloadReconciler.cs:1034` here and
+  `ReceivesClusterSecrets = workload is not RtAdapterPool && ...` in `octo-communication-controller-services`
+  (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until a
+  per-tenant CrateDB user exists.
+
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
   into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each

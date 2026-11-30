@@ -96,10 +96,3 @@ argument is rejected) and put reporter and filter arguments after `--`.
   together. Only the opt-in kind test `ScaledWorkloadRedeployKindE2ETests.cs:288` pins the first. Exception:
   reads, the KubeOps status write on the CR (`Controller/DeploymentSiteController.cs`), and writes to fields
   no chart renders (the owner-reference patch at `:172`, `metadata.ownerReferences` only).
-- **An adapter pool never receives the shared data-store credentials or the SECRET key ring**, whatever the
-  workload entity says. A pool member runs work for tenants other than its owner, and a standing credential
-  to all of them defeats the per-tenant lease. Two gates, one per repository, because either alone is one
-  edit from silence: `Reconcilers/WorkloadReconciler.cs:1034` here and `ReceivesClusterSecrets = workload is
-  not RtAdapterPool && ...` in `octo-communication-controller-services`
-  (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until
-  a per-tenant CrateDB user exists.
