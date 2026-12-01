@@ -1,0 +1,239 @@
+---
+description: "Helm workload reconciliation: values layering, secret tiers, chart-version pinning, idempotent dispatch, stale-lock recovery."
+applies_to: src/CommunicationOperator/Reconcilers/**, src/CommunicationOperator/Helm/**
+---
+
+# Workload Reconciliation - Design Notes
+
+## Custom Resource: `DeploymentSite`
+
+The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.meshmakers.io`, version `v1`). The spec carries only `TenantId` and `DeploymentSiteRtId`; everything else the workloads need comes from `OperatorOptions`.
+
+## Reconciliation Flow
+
+1. A `DeploymentSite` CR is created (manually, or via `OperatorHubService` when `AutoManageDeploymentSites=true`).
+2. `DeploymentSiteService` registers the deployment site with the Communication Controller over the `/operatorHub` SignalR client (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`).
+3. The Controller fans out a `WorkloadDeployedAsync` event on `/operatorHub` for each Adapter and Application managed by the deployment site.
+4. `WorkloadReconciler` materializes any secret-flagged values into an operator-owned `Secret`, registers the chart repository and runs `helm upgrade --install` per workload (see [Helm Workload Reconciliation](#helm-workload-reconciliation) below).
+5. On deployment-site deletion, the operator receives matching `WorkloadUndeployedAsync` events and runs `helm uninstall` for every release.
+
+There is no longer a raw-K8s `AdapterReconciler` path; Adapters and Applications are deployed exclusively via Helm releases.
+
+
+
+## Helm Workload Reconciliation
+
+Workloads (Adapters + Applications) deployed to a Cloud deployment site are driven by
+the `WorkloadReconciler` over the `helm` CLI.
+
+**Layers:**
+- `Helm/IHelmProcessInvoker` + `HelmProcessInvoker` — low-level
+  `System.Diagnostics.Process` wrapper around the `helm` binary on PATH.
+  Captures stdout / stderr, masks `--username` / `--password` values from
+  the debug log line.
+- `Helm/IHelmRunner` + `HelmRunner` — high-level operations:
+  `EnsureRepoAsync` (idempotent `helm repo add --force-update` + `helm repo update`),
+  `UpgradeInstallAsync` (with `-f`, `--set`, `--rollback-on-failure`),
+  `UpgradeInstallDryRunAsync` (same args minus `--rollback-on-failure`, plus
+  `--dry-run=server` — see [Pre-flight + Diagnostics](workload-lifecycle.md#pre-flight--diagnostics)),
+  `UninstallAsync` (uses `--ignore-not-found`). Non-zero exit codes become
+  `HelmException` with full stderr.
+  - **Empty / whitespace `version`**: `UpgradeInstallAsync` omits the `--version`
+    argument entirely when the value is blank, so helm picks the newest tag in
+    the configured repo. This is the contract for
+    `System.Communication.MainLatest` on dev/test clusters — the blueprint
+    seeds an empty `ChartVersion` and the CD pipeline writes a concrete
+    `0.1.<yyMMDDxxx>` later. Pass a non-blank value to pin a specific chart.
+  - `GetInstalledChartVersionAsync` (`helm list --filter ^{release}$ -o json`)
+    reads the chart version of the release as it currently stands. Helm reports
+    `{chartName}-{version}` and chart names routinely contain dashes
+    (`octo-mesh-adapter`), so the version is split off against the known chart
+    name and the method returns `null` — rather than a guess — when the prefix
+    does not match. `helm list` rather than `helm history` on purpose: the
+    newest history entry may be a failed or still-pending attempt, and the
+    question here is what is *running*.
+
+- `Reconcilers/WorkloadContextValuesBuilder` — turns the operator's own
+  `OperatorOptions` (cluster-internal Mongo/RabbitMQ/CrateDB hosts,
+  reporting service URI, LLM gateway URL, auth URI and extra issuers, image registry, instance
+  prefix, Dash0 context, ingress defaults) plus
+  workload identity from `WorkloadDeployedDto` (`tenantId`,
+  `adapterRtId` from `WorkloadRtId`) into a `values-context.yaml` file.
+  Every field is optional: only those that are set get projected, so an
+  edge operator with an empty DTO context (which should not happen in
+  production) passes no context layer at all. Secrets are deliberately
+  **not** handled here — they flow through `WorkloadOverrideYamlBuilder`
+  and the per-release secret.
+- `Reconcilers/WorkloadOverrideYamlBuilder` — turns the structured
+  `ValueOverride[]` from the controller into a `values-overrides.yaml`
+  file. Secret-flagged entries become a `valueFrom: secretKeyRef`
+  envelope pointing at the operator-owned `{release}-octo-secrets`
+  Kubernetes Secret. Non-secret entries become literal values. Nested
+  dotted paths (e.g. `oauth.clientSecret`) become nested maps.
+- `Reconcilers/WorkloadReconciler` — the orchestrator:
+  1. `ReconcileSecretAsync` materializes / refreshes / removes the
+     operator-owned K8s Secret for the workload's secret values.
+  2. `EnsureRepoAsync` registers the chart repository (alias derived
+     stably from the URL via a short SHA-1 hash, so repeated calls are
+     idempotent across operator pods).
+  3. Writes up to three values files to a temp dir and passes them via
+     `-f` in this order — Helm later-args win, so order = precedence:
+     - `values-context.yaml` (operator-managed cluster defaults; lowest)
+     - `values-base.yaml` (the workload's own `ValuesYaml` from the CK
+        entity)
+     - `values-overrides.yaml` (structured per-value overrides from the
+        Studio form; highest)
+  4. `helm upgrade --install {release} {alias}/{chartName}`.
+  5. Cleans up the temp directory.
+
+  Release names: `{tenantId}-{workloadRtId}` (`WorkloadReconciler.ReleaseName`), DNS-sanitised and
+  truncated to Helm's 53-char limit. The runtime id, not the display name, so renaming a workload in the
+  UI does not orphan its release.
+
+  Before the override builder runs, the reconciler also calls `AppendClusterSecrets`. Each value has
+  its own gate; which one decides what a workload can read:
+
+  1. **Always, when the option is set: `secrets.rabbitmq`** (from `BrokerPassword`). RabbitMQ is the
+     controller-to-adapter command bus; every adapter needs it whether or not it touches data stores.
+     Tying it to the cluster-secrets gate once made pure edge adapters (Modbus, Loxone) fail the chart's
+     mandatory `secrets.rabbitmq` check.
+
+  2. **Always, when the option is set: `secrets.rootCa`** (from `RootCaCertificate`). On a cluster with a
+     private CA every workload that opens TLS to the Communication Controller needs the same trust
+     anchor, `ReceivesClusterSecrets` or not, or the handshake fails and the workload never registers.
+     Unlike every other entry this one is **not** secret-flagged (`IsSecret = false`): the workload
+     chart `b64enc`s `.Values.secrets.rootCa` directly and requires a plain string, so a
+     `valueFrom.secretKeyRef` map there breaks chart rendering. `RootCaCertificate` reaches the operator
+     process as the `secretKeyRef`-backed variable `OPERATOR__ROOTCACERTIFICATE`, sourced from the
+     operator chart's own `{fullname}-ca` Secret.
+
+  3. **By chart name: `secrets.ironOcrLicenseKey`** (from `IronOcrLicenseKey`) and
+     **`secrets.dash0WebAuthToken`** (from `Dash0WebAuthToken`). Injected only for the charts named in
+     `WorkloadReconciler.ChartsReadingIronOcrLicense` and `ChartsReadingDash0WebAuthToken`. A chart
+     missing from its list gets nothing and Helm ignores the gap silently, so a new OCR-capable chart
+     or a new browser frontend is added to the list in the same change that adds the value to the
+     chart's `secrets` block. The non-secret Dash0 context (endpoint, dataset, environment) goes to every
+     workload through `WorkloadContextValuesBuilder`; keep it and the token list in step, or an app
+     gets an endpoint and no token and reads as "Dash0 is off here".
+
+  4. **By opt-in: the data-store credentials** (`secrets.databaseUser`, `secrets.databaseAdmin`,
+     `secrets.streamDataPassword` from `ClusterSecrets.*`) and the **SECRET attribute key ring**
+     (`secrets.secretEncryption.keys.<kid>`, `.activeKeyId`, `.legacyV1Key`). Only when
+     `WorkloadDeployedDto.ReceivesClusterSecrets` is true (set by the controller from the Adapter CK
+     entity), and **never for an adapter pool** whatever the entity says: these are the cluster's
+     shared credentials, and a pool member runs work for tenants other than its owner. Pure edge
+     adapters leave the flag false; the chart's `features.mongo` / `features.streamData` gates then skip
+     the matching env blocks. The key ring is emitted in ordinal key-id order so the rendered values,
+     and with them the Helm release, stay stable across reconciles.
+
+  **Obligation: an adapter pool never receives the shared data-store credentials or the SECRET key ring**,
+  whatever the workload entity says. A pool member runs work for tenants other than its owner, and a
+  standing credential to all of them defeats the per-tenant lease. Two gates, one per repository, because
+  either alone is one edit from silence: `Reconcilers/WorkloadReconciler.cs:1034` here and
+  `ReceivesClusterSecrets = workload is not RtAdapterPool && ...` in `octo-communication-controller-services`
+  (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until a
+  per-tenant CrateDB user exists.
+
+  Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
+  the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
+  into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each
+  adapter chart's `secrets.*` block must accept both plaintext strings (legacy) and `valueFrom` maps
+  for this to work; see the `octo-mesh.secretEnv` helper in the `octo-mesh-adapter` and
+  `octo-eda-adapter` charts' `templates/_helpers.tpl`.
+
+
+## Reconciliation Keeps the Installed Chart Version
+
+An empty `ChartVersion` means "newest in the repository", resolved by helm at
+`helm upgrade` time. On a deploy a human triggered that is the request. But the
+controller also re-dispatches stranded `Pending` workloads on every deployment-site
+re-registration — which happens on operator restarts, blueprint
+re-applies, CK-model updates and `EnableCommunication`. Resolving anew there
+moved six production workloads from chart 1.0.71 to 1.0.72 with nobody
+deploying them, and the new version happened to carry a defect, which
+is the only reason it was noticed.
+
+`WorkloadDeployedDto.IsReconciliation` (SDK contract) marks a dispatch as
+"restore what was supposed to be running" rather than a release decision.
+`WorkloadReconciler.ResolveChartVersionAsync` decides accordingly:
+
+| `IsReconciliation` | `ChartVersion` | Version used |
+|---|---|---|
+| false (user deploy) | empty | newest in the repository — unchanged, this is what `System.Communication.MainLatest` depends on |
+| false | pinned | the pin |
+| true | pinned | the pin (helm is not even asked) |
+| true | empty | the version of the **installed release**, read back via `GetInstalledChartVersionAsync` |
+| true | empty, nothing installed | newest — a reconcile for a release that was never installed is a first install |
+
+The resolved version feeds both the `--dry-run=server` pre-flight and the real
+install, so the pre-flight validates the chart that actually gets applied. The
+lookup is best effort: a helm failure is logged and the deploy proceeds with the
+workload's own (empty) version, because recovering the stranded workload matters
+more than pinning it.
+
+The flag is additive and defaults to false, so an operator that pre-dates it
+behaves exactly as before, and a controller that pre-dates it never sets it.
+That mixed-fleet window is why the controller still writes a warning event on
+every unpinned re-dispatch.
+
+Tests: `Reconcilers/WorkloadReconcilerTests/ReconcileChartVersionTests` (all five
+rows of the table above plus the pre-flight pinning) and the
+`GetInstalledChartVersionAsync` parsing cases in `Helm/HelmRunnerTests`.
+
+## Idempotent Dispatch After a Controller Restart
+
+The controller re-dispatches every workload still `Pending` when a deployment site (re-)registers
+(controller `ReconcilePendingWorkloadsAsync`), and it cannot know whether the operator is still
+running the first dispatch, finished it with the report lost into a dead connection, or never got it.
+SignalR client handlers run one after the other *per connection*, but a deploy that started on the old
+connection keeps running after the reconnect while the new connection's handler starts the re-dispatch.
+Before this was single-flight that produced, on a shared test cluster: a second helm revision per workload
+when the re-dispatch ran after the first finished, and a
+`Error` report ("A deploy for release ... is already in progress") for a release helm had deployed when
+it ran during the first.
+
+`WorkloadReconciler.DeployAsync` is now single-flight and state-aware:
+
+- It computes a **desired-state fingerprint** (`DesiredStateFingerprint`: truncated SHA-256 of the request DTO
+  without `IsReconciliation`, plus the operator context layer). Secret values are hashed, never stored beside it.
+- **Same release, same fingerprint already running** → the second request *joins* it and shares its outcome (success or
+  the same exception). No second helm process, no "already in progress" error.
+- **Same release, different fingerprint running** → waits for the running deploy, then deploys. Other releases are
+  not serialised.
+- Every successful `helm upgrade` stamps `--description octo-deploy:<fingerprint>` on the revision (visible in
+  `helm history`; durable, so it survives an operator restart). A request with `IsReconciliation=true` whose
+  release's newest revision is `deployed` **and** carries the same stamp does **not** run helm: it returns, and
+  `OperatorHubService` reports success — the status follows the actual release. Anything else (no stamp from an older
+  operator, other stamp, `failed`, history unreadable) deploys as before. A user-triggered deploy never skips.
+
+Wire-compatible: no hub contract change. An older operator keeps the old behaviour; the controller side needs nothing.
+Tests: `Reconcilers/WorkloadReconcilerTests/DuplicateDispatchTests`, `Helm/HelmRunnerTests` (`--description`, history parse).
+Kind E2E (real helm, simulated controller restart with 6 workloads, one in flight, lost reports, user redeploy):
+`E2E/ControllerRestartRedispatchKindE2ETests`, run with `OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind`
+(`OCTO_OPERATOR_E2E_LEGACY=1` only prints the outcome — counter-check against a build without the fix).
+
+## Stale Helm-Lock Recovery
+
+A helm process killed mid-upgrade — e.g. the operator pod replaced by a rollout while a deploy
+was in flight — leaves the release's newest revision in a `pending-*` status. That lock blocks
+every later install/upgrade/rollback with "another operation is in progress" and never clears
+itself; the only remedy used to be a manual Undeploy→Deploy cycle (observed live on
+a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.DeployAsync` calls
+`TryClearStaleHelmLockAsync`:
+
+1. `IHelmRunner.GetLatestReleaseRevisionAsync` (`helm history {release} -o json --max 1`;
+   `null` when the release does not exist).
+2. Only when the newest revision `IsPending`: read the creation timestamp of the release
+   secret `sh.helm.release.v1.{release}.v{rev}` via
+   `IDeploymentSiteKubernetesGateway.GetSecretCreationTimestampAsync`.
+3. Only when the secret is older than `WorkloadReconciler.StaleHelmLockThreshold` (default
+   10 min — chosen above helm's default 5-minute per-operation wait, on the assumption that a run on
+   the outgoing pod of a rolling operator upgrade has finished by then; this is an age heuristic, the
+   code does not check for a live helm run, and `--timeout` is not passed, so a longer overlapping run
+   can lose its lock): delete the secret and log a
+   warning. Everything is best effort — any failure logs and lets the deploy proceed (and fail
+   on the lock exactly as before).
+
+Tests: `Reconcilers/WorkloadReconcilerTests/StaleHelmLockTests` (stale lock cleared before the
+dry-run, fresh pending lock untouched, healthy release never inspected, history failure never
+blocks the deploy) and the history/parse cases in `Helm/HelmRunnerTests`.
