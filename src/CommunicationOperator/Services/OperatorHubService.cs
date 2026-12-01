@@ -550,11 +550,16 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
         bool success;
         string? statusMessage;
+        string? installedChartVersion = null;
         try
         {
             await _workloadReconciler.DeployAsync(workload, CancellationToken.None);
             success = true;
             statusMessage = null;
+            // AB#10273: what helm actually installed - for an empty ChartVersion the version "the newest chart"
+            // resolved to. Best effort (null when unreadable); only after a successful deploy.
+            installedChartVersion =
+                await _workloadReconciler.GetInstalledChartVersionAsync(workload, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -574,7 +579,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         // next deploy attempt will set the state.
         try
         {
-            await ReportDeploymentStatusAsync(workload, success, statusMessage);
+            await ReportDeploymentStatusAsync(workload, success, statusMessage, installedChartVersion);
         }
         catch (Exception ex)
         {
@@ -584,7 +589,8 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    private async Task ReportDeploymentStatusAsync(WorkloadDeployedDto workload, bool success, string? statusMessage)
+    private async Task ReportDeploymentStatusAsync(WorkloadDeployedDto workload, bool success, string? statusMessage,
+        string? installedChartVersion = null)
     {
         var client = _client;
         if (client == null)
@@ -601,6 +607,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             WorkloadRtId = workload.WorkloadRtId,
             Success = success,
             StatusMessage = statusMessage,
+            InstalledChartVersion = success ? installedChartVersion : null,
         });
     }
 

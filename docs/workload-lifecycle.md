@@ -100,6 +100,16 @@ catches that, logs a single warning (`Interlocked.CompareExchange` on
 `_progressUnsupportedLogged`) and degrades silently — every 3-second
 tick would otherwise spam the log.
 
+## Installed Chart Version in the Deploy Report (AB#10273)
+
+After a successful `helm upgrade --install` the operator reads the chart version helm reports for the release
+(`IWorkloadReconciler.GetInstalledChartVersionAsync` → `helm list`) and sends it with the terminal report
+(`WorkloadDeploymentStatusDto.InstalledChartVersion`). For a workload with an empty `ChartVersion` ("the newest chart")
+that is the only record of what was installed. The controller stores it as `DeployedChartVersion` (MethodOnly, System.
+Communication 4.23) before the `Deployed` state, and MCP records it in the ActionRecord of a confirmed agent deploy.
+Best effort: an empty or unreadable answer is reported as `null` and never fails the report; a failed deploy sends
+none and does not read it.
+
 ## Cancellable Deploy
 
 `WorkloadReconciler._inFlightDeploys` (`ConcurrentDictionary<release,

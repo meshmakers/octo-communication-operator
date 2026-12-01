@@ -655,6 +655,31 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         return pin;
     }
 
+    /// <inheritdoc />
+    public async Task<string?> GetInstalledChartVersionAsync(WorkloadDeployedDto workload,
+        CancellationToken cancellationToken)
+    {
+        var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
+        var ns = ResolveNamespace(workload.WorkloadType);
+        try
+        {
+            var installed = await _helm.GetInstalledChartVersionAsync(release, workload.ChartName, ns,
+                cancellationToken);
+            return string.IsNullOrWhiteSpace(installed) ? null : installed.Trim();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e,
+                "Could not read the installed chart version of release '{Release}' after the deploy (AB#10273); the report carries none",
+                release);
+            return null;
+        }
+    }
+
     /// <summary>
     /// Decides which chart version this deploy runs with (AB#4955).
     ///

@@ -29,4 +29,12 @@ public interface IWorkloadReconciler
     /// report a failure.
     /// </summary>
     Task<int> ScaleAsync(ScaleWorkloadDto workload, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// AB#10273: the chart version helm reports as installed for the workload's release
+    /// (<c>helm list</c>), e.g. the version an empty <c>ChartVersion</c> ("the newest chart")
+    /// resolved to. <c>null</c> when nothing is installed or it cannot be read; never throws
+    /// except on cancellation - the report of a successful deploy must not fail because of it.
+    /// </summary>
+    Task<string?> GetInstalledChartVersionAsync(WorkloadDeployedDto workload, CancellationToken cancellationToken);
 }
