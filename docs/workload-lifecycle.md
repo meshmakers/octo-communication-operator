@@ -106,7 +106,7 @@ After a successful `helm upgrade --install` the operator reads the chart version
 (`IWorkloadReconciler.GetInstalledChartVersionAsync` → `helm list`) and sends it with the terminal report
 (`WorkloadDeploymentStatusDto.InstalledChartVersion`). For a workload with an empty `ChartVersion` ("the newest chart")
 that is the only record of what was installed. The controller stores it as `DeployedChartVersion` (MethodOnly, System.
-Communication 4.23) before the `Deployed` state, and MCP records it in the ActionRecord of a confirmed agent deploy.
+Communication 4.23) in the same update as the `Deployed` state, and MCP records it in the ActionRecord of a confirmed agent deploy.
 Best effort and bounded: the lookup runs after the deploy's own error handling with a 30 s limit, so an empty,
 unreadable, slow or canceled answer is reported as `null` and never turns a successful install into a failure report;
 a failed deploy sends none and does not read it.
