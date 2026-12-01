@@ -347,10 +347,16 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("   ")]
     [Arguments("octo-asset-repo-services")]
     [Arguments("ftp://assets.example")]
+    [Arguments("HTTPS://assets.example")]
+    [Arguments("Http://assets.example")]
+    [Arguments("https://user:pw@assets.example")]
+    [Arguments("https://assets.example?x=1")]
+    [Arguments("https://assets.example#f")]
     public async Task Build_AssetRepositoryServiceUriUnsetOrInvalid_EmitsNoKey(string? value)
     {
         // Unset keeps the REST call of DeployPipeline@1; an invalid value is not projected (the chart would fail the
-        // render of every adapter of the cluster).
+        // render of every adapter of the cluster). Abuse cases (AB#9563): an upper-case scheme passes Uri but not the
+        // chart's case-sensitive ^https?:// regex; user info, query and fragment are refused by the adapter.
         var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
         {
             ReportingServiceUri = "http://octo-reporting.octo.svc.cluster.local",
@@ -397,7 +403,8 @@ internal class WorkloadContextValuesBuilderTests
     [Test]
     [Arguments("https://ai.test-2.mm.cloud", true)]
     [Arguments("http://octo-ai.octo.svc.cluster.local:5019/base", true)]
-    [Arguments(" HTTPS://ai.example ", true)]
+    [Arguments(" https://ai.example ", true)]
+    [Arguments(" HTTPS://ai.example ", false)] // the chart's regex ^https?:// is case-sensitive (AB#9563)
     [Arguments("mailto:ai@example.test", false)]
     [Arguments("/relative/path", false)]
     public async Task IsValidLlmGatewayUrl_AcceptsOnlyTheAdapterForm(string value, bool expected)
