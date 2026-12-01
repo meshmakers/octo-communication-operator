@@ -109,6 +109,27 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InstalledChartVersionLookupThrows_StillReportsSuccess_WithoutVersion(bool canceled)
+    {
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        var setup = await StartConnectedAsync();
+        WorkloadReconciler.GetInstalledChartVersionAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(canceled
+                ? new OperationCanceledException("helm list timed out")
+                : new InvalidOperationException("helm list failed"));
+
+        await Service.WorkloadDeployedAsync(Dto());
+
+        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
+            Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.StatusMessage == null && s.InstalledChartVersion == null));
+
+        await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task InstalledChartVersionUnreadable_StillReportsSuccess()
     {
         OperatorOptions.AutoManageDeploymentSites = true;

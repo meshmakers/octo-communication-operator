@@ -50,6 +50,18 @@ internal class InstalledChartVersionTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    public async Task Cancellation_Propagates()
+    {
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        Helm.GetInstalledChartVersionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<CancellationToken>()).ThrowsAsync(new OperationCanceledException(canceled.Token));
+
+        await Assert.That(async () => await Reconciler.GetInstalledChartVersionAsync(Dto(), canceled.Token))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task HelmFails_IsNull_AndDoesNotThrow()
     {
         Helm.GetInstalledChartVersionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
