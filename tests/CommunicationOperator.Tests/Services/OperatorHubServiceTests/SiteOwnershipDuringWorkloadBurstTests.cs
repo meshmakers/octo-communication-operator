@@ -103,6 +103,11 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         {
             var tenantId = ci.ArgAt<string>(0);
             var siteRtId = ci.ArgAt<string>(1);
+            if (tenantId.StartsWith("broken", StringComparison.Ordinal))
+            {
+                return Task.FromException<bool>(new InvalidOperationException("API server refused the CR"));
+            }
+
             // CRs of the existing (burst) sites survived any restart; only a missing CR is created.
             if (tenantId.StartsWith("burst", StringComparison.Ordinal) || _preexistingCrs.ContainsKey((tenantId, siteRtId)))
             {
@@ -297,6 +302,21 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         await Assert.That(installing).IsLessThan(AdapterInstallingWithin);
         await Assert.That(_service.IsNewSite(NewTenant, NewSiteRtId)).IsTrue();
         await Assert.That(_deployStarted.Count).IsLessThan(BurstSize + 1);
+    }
+
+    [Test]
+    public async Task Restart_SitesWhoseCrExistsOrCannotBeCreated_AreNotMarkedNew()
+    {
+        // The mark is set before the create (so the controller's immediate re-send finds it) and taken back when
+        // the CR existed already or the create failed.
+        await StartAfterRestartWithAsync(new DeployedDeploymentSiteDto
+        {
+            TenantId = "broken1", DeploymentSiteRtId = "65d5c447b420da3fb1240008",
+        });
+        await Task.Delay(200);
+
+        await Assert.That(_service.IsNewSite("burst00", "65d5c447b420da3fb1230000")).IsFalse();
+        await Assert.That(_service.IsNewSite("broken1", "65d5c447b420da3fb1240008")).IsFalse();
     }
 
     [Test]

@@ -299,22 +299,39 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 {
                     // AB#10423: one site whose CR cannot be created must not stop the CRs of the
                     // others nor the registration replay below.
+                    // A CR created now belongs to a site that is new to this operator - created while the
+                    // connection was down or while the operator restarted - so its workloads take the priority
+                    // lane. A site whose CR survived the restart is not new. The mark is set BEFORE the create:
+                    // the create starts the CR reconcile, which registers the site, and the controller then sends
+                    // the queued workloads at once - they must find the mark (Ariadne, AB#10423). It is taken back
+                    // when the CR existed already or the create failed.
+                    var key = (deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    var hadMark = _newSites.TryGetValue(key, out var earlierMark);
+                    MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    var created = false;
                     try
                     {
-                        // A CR created now belongs to a site that is new to this operator - created while the
-                        // connection was down or while the operator restarted - so its workloads take the priority
-                        // lane. A site whose CR survived the restart is not new.
-                        if (await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId,
-                                deploymentSite.DeploymentSiteRtId))
-                        {
-                            MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
-                        }
+                        created = await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId,
+                            deploymentSite.DeploymentSiteRtId);
                     }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex,
                             "Failed to create DeploymentSite CR for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} on (re)connect",
                             deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    }
+
+                    if (!created)
+                    {
+                        // Not new after all: restore what was there before (an earlier DeploymentSiteDeployed mark stays).
+                        if (hadMark)
+                        {
+                            _newSites[key] = earlierMark;
+                        }
+                        else
+                        {
+                            _newSites.TryRemove(key, out _);
+                        }
                     }
                 }
             }
