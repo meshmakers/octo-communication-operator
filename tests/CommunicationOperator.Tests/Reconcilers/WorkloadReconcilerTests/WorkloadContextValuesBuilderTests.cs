@@ -352,6 +352,11 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("https://user:pw@assets.example")]
     [Arguments("https://assets.example?x=1")]
     [Arguments("https://assets.example#f")]
+    // AB#10404: plain http to a host that is not cluster-internal, set outside the chart (the bug's repro value).
+    [Arguments("http://public.example.com/")]
+    [Arguments(" http://public.example.com/ ")]
+    [Arguments("http://a.svc.example.com/")]
+    [Arguments(@"https://assets.example.com\evil/")]
     public async Task Build_AssetRepositoryServiceUriUnsetOrInvalid_EmitsNoKey(string? value)
     {
         // Unset keeps the REST call of DeployPipeline@1; an invalid value is not projected (the chart would fail the
@@ -365,6 +370,20 @@ internal class WorkloadContextValuesBuilderTests
 
         await Assert.That(yaml).IsNotNull();
         await Assert.That(yaml!).DoesNotContain("assetRepositoryServiceUri");
+    }
+
+    [Test]
+    [Arguments("http://octo-mesh-asset-rep-services.octo.svc.cluster.local/")]
+    [Arguments("http://octo-mesh-asset-rep-services.octo.svc/")]
+    [Arguments("http://asset-repo:8080/")]
+    [Arguments("https://assets.example.com:8443/base/")]
+    public async Task Build_AssetRepositoryServiceUriClusterInternalOrHttps_IsProjected(string value)
+    {
+        // AB#10404: plain http only to a cluster-internal host; https to any host.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions { AssetRepositoryServiceUri = value });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).Contains($"\"assetRepositoryServiceUri\": \"{value}\"");
     }
 
     [Test]
