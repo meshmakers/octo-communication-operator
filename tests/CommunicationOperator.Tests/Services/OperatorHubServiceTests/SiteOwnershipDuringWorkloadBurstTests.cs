@@ -103,12 +103,19 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         {
             var tenantId = ci.ArgAt<string>(0);
             var siteRtId = ci.ArgAt<string>(1);
+            // CRs of the existing (burst) sites survived any restart; only a missing CR is created.
+            if (tenantId.StartsWith("burst", StringComparison.Ordinal) || _preexistingCrs.ContainsKey((tenantId, siteRtId)))
+            {
+                return Task.FromResult(false);
+            }
+
             if (_crCreated.TryAdd((tenantId, siteRtId), DateTime.UtcNow))
             {
                 _ = Task.Run(() => _siteService.RegisterDeploymentSiteAsync(Entity(tenantId, siteRtId), CancellationToken.None));
+                return Task.FromResult(true);
             }
 
-            return Task.CompletedTask;
+            return Task.FromResult(false);
         });
 
         // Helm: every install takes InstallDuration.
@@ -132,10 +139,37 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         IsReconciliation = true,
     };
 
-    private static V1DeploymentSiteEntity Entity(string tenantId, string siteRtId) => new()
+    private static V1DeploymentSiteEntity Entity(string tenantId, string siteRtId, DateTime? createdUtc = null) => new()
     {
+        Metadata = new k8s.Models.V1ObjectMeta { CreationTimestamp = createdUtc ?? DateTime.UtcNow },
         Spec = new V1DeploymentSiteEntity.V1DeploymentSiteEntitySpec { TenantId = tenantId, DeploymentSiteRtId = siteRtId },
     };
+
+    private readonly ConcurrentDictionary<(string, string), bool> _preexistingCrs = new();
+
+    /// <summary>
+    /// The operator restarts (first connect, no reconnect): the controller lists the existing sites and the new one,
+    /// and re-dispatches the interrupted upgrades of the existing sites as they register.
+    /// </summary>
+    private async Task StartAfterRestartWithAsync(DeployedDeploymentSiteDto newSite)
+    {
+        lock (_controllerSites)
+        {
+            for (var i = 0; i < BurstSize; i++)
+            {
+                _controllerSites.Add(new DeployedDeploymentSiteDto
+                {
+                    TenantId = $"burst{i:00}", DeploymentSiteRtId = $"65d5c447b420da3fb12300{i:00}",
+                });
+            }
+
+            _controllerSites.Add(newSite);
+        }
+
+        _connection.Start(_cts.Token);
+        SendBurst();
+        await ((IHostedService)_service).StartAsync(CancellationToken.None);
+    }
 
     private async Task StartAsync()
     {
@@ -219,6 +253,51 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         await Assert.That(installing).IsLessThan(AdapterInstallingWithin);
         await Assert.That(_service.IsNewSite(NewTenant, NewSiteRtId)).IsTrue();
         await Assert.That(_deployStarted.Count).IsLessThan(BurstSize + 1);
+    }
+
+    [Test]
+    public async Task NewSite_CreatedWhileTheOperatorRestarts_IsOwnedAndItsAdapterInstallsWithin30Seconds()
+    {
+        // Kassandra round 1, finding 1: the CD replaces the operator pod during the burst; the new tenant's site
+        // exists at the controller, its CR does not. On the first connect the CR is created - the site is new.
+        var siteCreated = DateTime.UtcNow;
+        await StartAfterRestartWithAsync(new DeployedDeploymentSiteDto { TenantId = NewTenant, DeploymentSiteRtId = NewSiteRtId });
+
+        var owned = await WaitForAsync(() => _registered.ContainsKey((NewTenant, NewSiteRtId)), OwnedWithin, siteCreated);
+        var installing = await WaitForAsync(() => _deployStarted.ContainsKey(NewAdapterRtId), AdapterInstallingWithin, siteCreated);
+
+        await Assert.That(owned).IsLessThan(OwnedWithin);
+        await Assert.That(installing).IsLessThan(AdapterInstallingWithin);
+        await Assert.That(_deployStarted.Count).IsLessThan(BurstSize + 1);
+    }
+
+    [Test]
+    public async Task NewSite_WhoseCrThePreviousPodCreated_StillTakesThePriorityLane()
+    {
+        // The old pod created the CR just before it was replaced; the new pod finds the CR (KubeOps hands it the
+        // existing CR at its start) - the CR's age says the site is new.
+        _preexistingCrs[(NewTenant, NewSiteRtId)] = true;
+        await _siteService.RegisterDeploymentSiteAsync(Entity(NewTenant, NewSiteRtId, DateTime.UtcNow - TimeSpan.FromMinutes(1)),
+            CancellationToken.None);
+        _registered.Clear();
+
+        var siteCreated = DateTime.UtcNow;
+        await StartAfterRestartWithAsync(new DeployedDeploymentSiteDto { TenantId = NewTenant, DeploymentSiteRtId = NewSiteRtId });
+
+        var installing = await WaitForAsync(() => _deployStarted.ContainsKey(NewAdapterRtId), AdapterInstallingWithin, siteCreated);
+
+        await Assert.That(installing).IsLessThan(AdapterInstallingWithin);
+        await Assert.That(_service.IsNewSite(NewTenant, NewSiteRtId)).IsTrue();
+        await Assert.That(_deployStarted.Count).IsLessThan(BurstSize + 1);
+    }
+
+    [Test]
+    public async Task ExistingSite_WithAnOldCr_IsNotANewSite()
+    {
+        await _siteService.RegisterDeploymentSiteAsync(Entity("old", "65d5c447b420da3fb1240009", DateTime.UtcNow - TimeSpan.FromHours(3)),
+            CancellationToken.None);
+
+        await Assert.That(_service.IsNewSite("old", "65d5c447b420da3fb1240009")).IsFalse();
     }
 
     [Test]

@@ -14,7 +14,9 @@ public interface IDeploymentSiteManager
     /// secret for the given tenant + deployment site. If the CR already exists, no
     /// action is taken (idempotent).
     /// </summary>
-    Task CreateDeploymentSiteAsync(string tenantId, string deploymentSiteRtId);
+    /// <returns><c>true</c> when this call created the CR, <c>false</c> when it existed already (AB#10423: a
+    /// site whose CR is created now is new to this operator).</returns>
+    Task<bool> CreateDeploymentSiteAsync(string tenantId, string deploymentSiteRtId);
 
     /// <summary>
     /// Deletes the DeploymentSite CR and the associated broker credentials

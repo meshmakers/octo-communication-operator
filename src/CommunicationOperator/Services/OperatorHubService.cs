@@ -295,27 +295,20 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // edge cluster too.
             if (_options.AutoManageDeploymentSites)
             {
-                // AB#10423: on a reconnect, a site this operator did not own yet is new (e.g. created while the
-                // connection was down) and gets the priority lane. On the first connect after a start every site
-                // is unowned, so none is marked - that would make every site a priority one.
-                var ownedBefore = isReconnect
-                    ? deploymentSiteService.GetDeploymentSites()
-                        .Select(s => (s.Entity.Spec.TenantId, s.Entity.Spec.DeploymentSiteRtId))
-                        .ToHashSet()
-                    : null;
                 foreach (var deploymentSite in deployedDeploymentSites)
                 {
-                    if (ownedBefore != null
-                        && !ownedBefore.Contains((deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId)))
-                    {
-                        MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
-                    }
-
                     // AB#10423: one site whose CR cannot be created must not stop the CRs of the
                     // others nor the registration replay below.
                     try
                     {
-                        await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                        // A CR created now belongs to a site that is new to this operator - created while the
+                        // connection was down or while the operator restarted - so its workloads take the priority
+                        // lane. A site whose CR survived the restart is not new.
+                        if (await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId,
+                                deploymentSite.DeploymentSiteRtId))
+                        {
+                            MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -672,9 +665,34 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    internal bool IsNewSite(string tenantId, string deploymentSiteRtId) =>
-        _newSites.TryGetValue((tenantId, deploymentSiteRtId), out var since)
-        && DateTimeOffset.UtcNow - since <= NewSitePriorityWindow;
+    /// <summary>
+    /// AB#10423: whether the workload commands of a site take the priority lane - the controller handed the site to
+    /// this operator as new within <see cref="NewSitePriorityWindow"/>, or its DeploymentSite CR was created within
+    /// that window (also by a previous operator pod that was replaced right after).
+    /// </summary>
+    internal bool IsNewSite(string tenantId, string deploymentSiteRtId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_newSites.TryGetValue((tenantId, deploymentSiteRtId), out var since) && now - since <= NewSitePriorityWindow)
+        {
+            return true;
+        }
+
+        var deploymentSiteService = _serviceProvider.GetService<IDeploymentSiteService>();
+        var created = deploymentSiteService?.GetDeploymentSites()
+            .FirstOrDefault(s => s.Entity.Spec.TenantId == tenantId && s.Entity.Spec.DeploymentSiteRtId == deploymentSiteRtId)
+            ?.Entity.Metadata?.CreationTimestamp;
+        if (!created.HasValue)
+        {
+            return false;
+        }
+
+        // The API server sends UTC; an unspecified kind is UTC as well.
+        var createdUtc = created.Value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(created.Value, DateTimeKind.Utc)
+            : created.Value.ToUniversalTime();
+        return now - new DateTimeOffset(createdUtc) <= NewSitePriorityWindow;
+    }
 
     private async Task RunWorkloadDeployAsync(WorkloadDeployedDto workload)
     {

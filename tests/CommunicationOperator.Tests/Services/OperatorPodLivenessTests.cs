@@ -67,6 +67,74 @@ public class OperatorPodLivenessTests
         await Assert.That(DeploymentSiteKubernetesGateway.AnyOtherLiveOperatorPod(Self, [Self, starting])).IsTrue();
     }
 
+    // ---- the core that reads this pod and lists by label (Kassandra round 1, finding 2) ---------------------------
+
+    private static Func<string, string, CancellationToken, Task<V1Pod>> ReadSelf(V1Pod self) =>
+        (_, _, _) => Task.FromResult(self);
+
+    [Test]
+    public async Task Core_ListsBothNamespaces_WithTheNameLabelSelector_AndFindsAPodOnlyInTheReleaseNamespace()
+    {
+        var listed = new List<(string Ns, string Selector)>();
+        var edge = Pod("edge-operator-1", "uid-edge", "edge", "Running");
+
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", Self.Metadata.Name, "tenants",
+            ReadSelf(Self),
+            (ns, selector, _) =>
+            {
+                listed.Add((ns, selector));
+                return Task.FromResult<IList<V1Pod>>(ns == "octo" ? [Self] : [edge]);
+            },
+            CancellationToken.None);
+
+        await Assert.That(result).IsTrue();
+        await Assert.That(string.Join(";", listed.Select(l => $"{l.Ns}|{l.Selector}")))
+            .IsEqualTo("octo|app.kubernetes.io/name=octo-mesh-communication-operator;tenants|app.kubernetes.io/name=octo-mesh-communication-operator");
+    }
+
+    [Test]
+    public async Task Core_OnlyThisPodInBothNamespaces_IsFalse()
+    {
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", Self.Metadata.Name, "octo",
+            ReadSelf(Self), (_, _, _) => Task.FromResult<IList<V1Pod>>([Self]), CancellationToken.None);
+
+        await Assert.That(result).IsFalse();
+    }
+
+    [Test]
+    public async Task Core_SelfWithoutNameLabel_CannotTell()
+    {
+        var unlabelled = new V1Pod { Metadata = new V1ObjectMeta { Name = "x", Uid = "u", Labels = new Dictionary<string, string>() } };
+
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", "x", "octo",
+            ReadSelf(unlabelled), (_, _, _) => Task.FromResult<IList<V1Pod>>([]), CancellationToken.None);
+
+        await Assert.That(result).IsNull();
+    }
+
+    [Test]
+    public async Task Core_ListForbidden_CannotTell()
+    {
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", Self.Metadata.Name, "tenants",
+            ReadSelf(Self),
+            (ns, _, _) => ns == "octo"
+                ? Task.FromResult<IList<V1Pod>>([Self])
+                : Task.FromException<IList<V1Pod>>(new k8s.Autorest.HttpOperationException("Operation returned an invalid status code 'Forbidden'")),
+            CancellationToken.None);
+
+        await Assert.That(result).IsNull();
+    }
+
+    [Test]
+    public async Task Core_ReadSelfFails_CannotTell()
+    {
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", "not-a-pod", "octo",
+            (_, _, _) => Task.FromException<V1Pod>(new InvalidOperationException("not found")),
+            (_, _, _) => Task.FromResult<IList<V1Pod>>([]), CancellationToken.None);
+
+        await Assert.That(result).IsNull();
+    }
+
     [Test]
     [Arguments("Succeeded")]
     [Arguments("Failed")]

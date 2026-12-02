@@ -253,6 +253,11 @@ a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.De
    only the same pending revision. "Cannot tell" (not in a pod, no pod list permission, API error)
    is fail-closed: only rule 3 applies. On a shared test cluster (2026-12-02) the old rule left an
    adapter blocked ~15.5 min after an operator CD replaced the pod mid-install.
+   Known limitations: only operator pods count as lock owners. A helm run that another client started
+   before this pod (a person's `helm upgrade`/`rollback`, a CI job) and a container still running after
+   its pod object was force-deleted (`--grace-period=0 --force` on an unreachable node) are not seen,
+   so such a lock younger than 10 min can be cleared during an operator restart. Both need a manual
+   action at that moment; do not run helm by hand on workload releases while the operator rolls out.
 
 Tests: `Reconcilers/WorkloadReconcilerTests/StaleHelmLockTests` (stale lock cleared before the
 dry-run, fresh pending lock untouched, healthy release never inspected, history failure never

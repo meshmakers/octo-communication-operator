@@ -110,11 +110,13 @@ Since then:
   run strictly in the order the controller sent them and never two at once; different
   releases run in parallel, at most `WorkloadCommandConcurrency` (default 4).
   `helm repo add`/`repo update` run one at a time (`HelmRunner`).
-- **New sites take the priority lane.** Workloads of a site the controller just deployed
-  (`DeploymentSiteDeployed`, or a site first seen in the deployed-site list of a
-  reconnect) start before every waiting upgrade for 10 min
-  (`OperatorHubService.NewSitePriorityWindow`), and one slot of the concurrency is kept
-  for them, so a new tenant's first adapter starts as soon as its site is owned.
+- **New sites take the priority lane.** Workloads of a new site start before every waiting
+  upgrade, and one slot of the concurrency is kept for them, so a new tenant's first adapter
+  starts as soon as its site is owned. A site is new for 10 min
+  (`OperatorHubService.NewSitePriorityWindow`) after the controller sent
+  `DeploymentSiteDeployed`, after its CR was created from the deployed-site list of a
+  (re)connect (also the first connect after an operator restart), or after the creation time
+  of its DeploymentSite CR (a CR the replaced pod created just before).
 - **Tenant pre-updates run in their own queue**, one at a time per tenant, so their 5 s
   wait never holds back the connection.
 - A site whose CR cannot be created on (re)connect no longer stops the CRs of the other
@@ -127,9 +129,10 @@ of an already removed release is a success).
 
 Tests: `Services/KeyedWorkQueueTests` (order per key, concurrency, priority lane,
 failure isolation), `Services/OperatorHubServiceTests/SiteOwnershipDuringWorkloadBurstTests`
-(a site sent behind 24 installs, and one created while the operator reconnects, is owned
-within 5 s and its adapter installs within 30 s; a burst never runs two helm operations on
-one release and keeps the concurrency bound). Counter-check: with the handler awaiting
+(a site sent behind 24 installs, one created while the operator reconnects and one created
+while the operator restarts, is owned within 5 s and its adapter installs within 30 s; a site
+whose CR the replaced pod created keeps the priority lane, an old CR does not; a burst never
+runs two helm operations on one release and keeps the concurrency bound). Counter-check: with the handler awaiting
 the queue again, the first test fails (site owned only after 10 s and more).
 
 

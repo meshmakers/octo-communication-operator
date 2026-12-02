@@ -213,15 +213,30 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         return await IsAnotherOperatorPodAliveAsync(ownNamespace, ownName, releaseNamespace, cancellationToken);
     }
 
-    /// <summary>Testable core of <see cref="IsAnotherOperatorPodAliveAsync(string, CancellationToken)"/>.</summary>
-    internal async Task<bool?> IsAnotherOperatorPodAliveAsync(string ownNamespace, string ownName,
-        string releaseNamespace, CancellationToken cancellationToken)
+    /// <summary>Core of <see cref="IsAnotherOperatorPodAliveAsync(string, CancellationToken)"/> against this gateway's client.</summary>
+    internal Task<bool?> IsAnotherOperatorPodAliveAsync(string ownNamespace, string ownName,
+        string releaseNamespace, CancellationToken cancellationToken) =>
+        IsAnotherOperatorPodAliveAsync(ownNamespace, ownName, releaseNamespace,
+            (name, ns, ct) => _kubernetesClient.CoreV1.ReadNamespacedPodAsync(name, ns, cancellationToken: ct),
+            async (ns, selector, ct) =>
+                (await _kubernetesClient.CoreV1.ListNamespacedPodAsync(ns, labelSelector: selector, cancellationToken: ct)).Items,
+            cancellationToken);
+
+    /// <summary>
+    /// Testable core: reads this pod, takes its <c>app.kubernetes.io/name</c> label and lists the pods with that label in
+    /// this pod's namespace and in the release namespace. Fail closed: no label, a read or list error (403 included)
+    /// = <c>null</c>.
+    /// </summary>
+    internal static async Task<bool?> IsAnotherOperatorPodAliveAsync(string ownNamespace, string ownName,
+        string releaseNamespace,
+        Func<string, string, CancellationToken, Task<V1Pod>> readPod,
+        Func<string, string, CancellationToken, Task<IList<V1Pod>>> listPods,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var self = await _kubernetesClient.CoreV1.ReadNamespacedPodAsync(ownName, ownNamespace,
-                cancellationToken: cancellationToken);
-            if (self.Metadata?.Labels == null
+            var self = await readPod(ownName, ownNamespace, cancellationToken);
+            if (self?.Metadata?.Labels == null
                 || !self.Metadata.Labels.TryGetValue(OperatorNameLabel, out var operatorName)
                 || string.IsNullOrWhiteSpace(operatorName))
             {
@@ -232,9 +247,8 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
             foreach (var ns in new[] { ownNamespace, releaseNamespace }.Where(n => !string.IsNullOrWhiteSpace(n))
                          .Distinct(StringComparer.Ordinal))
             {
-                var pods = await _kubernetesClient.CoreV1.ListNamespacedPodAsync(ns, labelSelector: selector,
-                    cancellationToken: cancellationToken);
-                if (AnyOtherLiveOperatorPod(self, pods.Items))
+                var pods = await listPods(ns, selector, cancellationToken);
+                if (AnyOtherLiveOperatorPod(self, pods ?? []))
                 {
                     return true;
                 }
