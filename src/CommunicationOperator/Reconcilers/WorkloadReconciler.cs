@@ -81,6 +81,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     private readonly IWorkloadDiagnosticsCollector _diagnostics;
     private readonly IServiceProvider _serviceProvider;
     private readonly OperatorOptions _options;
+    private readonly IOptionsMonitor<WorkloadAllowListOptions> _allowList;
     private readonly ILogger<WorkloadReconciler> _logger;
 
     // Tracks the cancellation source of every in-flight DeployAsync so that
@@ -110,7 +111,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     public WorkloadReconciler(IHelmRunner helm, IDeploymentSiteKubernetesGateway gateway,
         IWorkloadDiagnosticsCollector diagnostics,
         IServiceProvider serviceProvider,
-        IOptions<OperatorOptions> options, ILogger<WorkloadReconciler> logger)
+        IOptions<OperatorOptions> options, IOptionsMonitor<WorkloadAllowListOptions> allowList,
+        ILogger<WorkloadReconciler> logger)
     {
         _helm = helm;
         _gateway = gateway;
@@ -123,6 +125,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         // only inside DeployAsync where the watcher actually needs it.
         _serviceProvider = serviceProvider;
         _options = options.Value;
+        _allowList = allowList;
         _logger = logger;
     }
 
@@ -272,6 +275,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 return;
             }
 
+            // AB#10274 piece C, rule 1 (acceptance criterion 3): the repository is checked before anything of the
+            // workload reaches the cluster - no secret, no `helm repo add`, no helm run from a foreign repository.
+            var allowList = _allowList.CurrentValue;
+            ApplyAllowList(WorkloadAllowList.RepositoryViolations(workload.RepositoryUrl, allowList), allowList,
+                workload, release);
+
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
             //    The resulting overrides flow through the normal secret-flagged
@@ -289,11 +298,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // secret is written so both the secret and the release's Deployments carry it.
             var ownerReference = await TryResolveDeploymentSiteOwnerReferenceAsync(workload, ns, deployToken);
 
-            // 1. Materialize / refresh the operator-owned secret. We replace it
-            //    every deploy so a value rotation propagates without manual
-            //    intervention. When no secret-flagged overrides exist, ensure any
-            //    leftover secret from a previous deploy is removed.
-            await ReconcileSecretAsync(ns, secretName, workload, ownerReference, deployToken);
+            // 1. The operator-owned secret is materialized right before the real install (below), after the
+            //    allow-list check of the rendered manifest (AB#10274): a refused deploy writes nothing. The values
+            //    files only name the secret, and the server-side dry run does not need it to exist.
 
             // 2. Make sure the chart repository is registered + index refreshed.
             var alias = RepoAlias(workload.RepositoryUrl);
@@ -371,8 +378,29 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // (no pods are created) — those are surfaced by the post-failure
                 // diagnostic collector below AND by the live watcher started
                 // before the real install.
-                await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
+
+                // AB#10274 piece C, rule 2: what the dry run rendered - manifest and hooks - is what the real install
+                // applies; every image, namespace and scope in it is checked before helm upgrade runs. Catches what
+                // the controller's check of the values cannot see: images a chart composes, sub-chart defaults,
+                // objects in another namespace, cluster-scoped objects.
+                ApplyAllowList(await WorkloadAllowList.ManifestViolationsAsync(rendered, ns, workload.RepositoryUrl,
+                        workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
+                    allowList, workload, release);
+
+                // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
+                // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
+                // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
+                if (!string.IsNullOrWhiteSpace(rendered?.ChartVersion))
+                {
+                    chartVersion = rendered.ChartVersion;
+                }
+
+                // Materialize / refresh the operator-owned secret. We replace it every deploy so a value rotation
+                // propagates without manual intervention. When no secret-flagged overrides exist, ensure any
+                // leftover secret from a previous deploy is removed.
+                await ReconcileSecretAsync(ns, secretName, workload, ownerReference, deployToken);
 
                 // Start the live watcher BEFORE the real install begins. The
                 // watcher polls the cluster every few seconds and pushes any
@@ -392,8 +420,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 try
                 {
+                    // AB#10274: CRDs of sub-charts are not in the dry run's JSON; an enforcing operator skips every
+                    // crds/ directory of a chart that may not create cluster-scoped objects.
+                    var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
+                                   !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
+                                       allowList);
                     await _helm.UpgradeInstallAsync(release, chartRef,
-                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken);
+                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
+                        skipCrds);
                     // Only after the install: the Deployments the reference is written to are
                     // created by helm, so there is nothing to stamp before this point.
                     await ApplyDeploymentSiteOwnerReferenceAsync(release, ns, ownerReference, deployToken);
@@ -488,6 +522,47 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
             _inFlightDeploys.TryRemove(release, out _);
         }
+    }
+
+    /// <summary>
+    /// AB#10274 piece C: what the allow-list's mode does with <paramref name="violations"/>. Audit logs each one as a
+    /// warning and lets the deploy go on; any other mode refuses the deploy with a
+    /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
+    /// message carry rule, object, image and namespace names only - never values or the manifest.
+    /// </summary>
+    private void ApplyAllowList(IReadOnlyList<WorkloadAllowListViolation> violations,
+        WorkloadAllowListOptions allowList, WorkloadDeployedDto workload, string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        if (allowList.Mode == WorkloadAllowListMode.Audit)
+        {
+            foreach (var violation in violations)
+            {
+                _logger.LogWarning(
+                    "Workload allow-list (Audit): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') would be refused in Enforce - {Violation}",
+                    workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+                    violation.ToString());
+            }
+
+            return;
+        }
+
+        const int shown = 10;
+        var text = string.Join("; ", violations.Take(shown).Select(v => v.ToString()));
+        if (violations.Count > shown)
+        {
+            text += $"; and {violations.Count - shown} more";
+        }
+
+        var message = $"Workload allow-list (Enforce) refused the deploy of '{workload.WorkloadName}': {text}";
+        _logger.LogError(
+            "Workload allow-list (Enforce): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
+        throw new WorkloadAllowListException(message);
     }
 
     /// <summary>

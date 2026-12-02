@@ -84,4 +84,12 @@ public interface IDeploymentSiteKubernetesGateway
     /// </summary>
     Task<int> SetDeploymentOwnerReferenceByInstanceAsync(string @namespace, string instance,
         V1OwnerReference ownerReference, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asks the API server's discovery whether objects of <paramref name="kind"/> in <paramref name="apiVersion"/>
+    /// are namespaced (AB#10274 piece C). <c>true</c> namespaced, <c>false</c> cluster-scoped, <c>null</c> when the
+    /// scope cannot be determined (unknown group, version or kind, or discovery failed) - the allow-list then treats
+    /// the object as cluster-scoped.
+    /// </summary>
+    Task<bool?> IsNamespacedKindAsync(string apiVersion, string kind, CancellationToken cancellationToken = default);
 }

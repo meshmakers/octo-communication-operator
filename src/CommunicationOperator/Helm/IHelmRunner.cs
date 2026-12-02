@@ -33,9 +33,11 @@ public interface IHelmRunner
     /// <param name="description">Text stored as the revision's description (<c>--description</c>), visible in
     /// <c>helm history</c>. The reconciler stamps a fingerprint of the desired state here (AB#6471) so a later
     /// reconciliation can tell from helm alone that exactly this state is already deployed. <c>null</c> omits the flag.</param>
+    /// <param name="skipCrds">Adds <c>--skip-crds</c>: the CRDs of <c>crds/</c> directories are not installed
+    /// (AB#10274, an enforcing allow-list for a chart that may not create cluster-scoped objects).</param>
     Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken, bool skipCrds = false);
 
     /// <summary>
     /// Runs <c>helm upgrade --install --dry-run=server</c> for the given
@@ -50,8 +52,14 @@ public interface IHelmRunner
     /// because no pods are created — those are covered by the
     /// post-failure diagnostic collector path in
     /// <see cref="Diagnostics.IWorkloadDiagnosticsCollector"/>.
+    /// <para>
+    /// Runs with <c>-o json</c> and returns what helm would apply — the chart version, the manifest and the hooks —
+    /// for the operator's allow-list check of the rendered manifest (AB#10274 piece C). The output is parsed, never
+    /// logged: a rendered Secret is part of it.
+    /// </para>
     /// </summary>
-    Task UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
+    /// <exception cref="HelmException">helm failed, or its output is not a release.</exception>
+    Task<HelmRenderedRelease> UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues,
         CancellationToken cancellationToken);
 

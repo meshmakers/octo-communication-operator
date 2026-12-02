@@ -123,6 +123,7 @@ internal class AdapterPoolKindE2ETests
             Substitute.For<IWorkloadDiagnosticsCollector>(),
             new ServiceCollection().AddSingleton(Substitute.For<IOperatorHubInvoker>()).BuildServiceProvider(),
             Microsoft.Extensions.Options.Options.Create(options),
+            new Meshmakers.Octo.Communication.Operator.Tests.Common.StaticOptionsMonitor<WorkloadAllowListOptions>(new WorkloadAllowListOptions()),
             NullLogger<WorkloadReconciler>.Instance);
 
         await EnsureNamespaceAsync(client, Namespace);

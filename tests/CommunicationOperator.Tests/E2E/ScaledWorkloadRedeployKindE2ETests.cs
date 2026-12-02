@@ -110,6 +110,7 @@ internal class ScaledWorkloadRedeployKindE2ETests
             Substitute.For<IWorkloadDiagnosticsCollector>(),
             new ServiceCollection().AddSingleton(Substitute.For<IOperatorHubInvoker>()).BuildServiceProvider(),
             Microsoft.Extensions.Options.Options.Create(options),
+            new Meshmakers.Octo.Communication.Operator.Tests.Common.StaticOptionsMonitor<WorkloadAllowListOptions>(new WorkloadAllowListOptions()),
             NullLogger<WorkloadReconciler>.Instance);
 
         await EnsureNamespaceAsync(client);
@@ -210,11 +211,11 @@ internal class ScaledWorkloadRedeployKindE2ETests
 
         public Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken, bool skipCrds = false) =>
             inner.UpgradeInstallAsync(release, Resolve(chart), version, @namespace, valuesFiles, setValues,
-                description, cancellationToken);
+                description, cancellationToken, skipCrds);
 
-        public Task UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
+        public Task<HelmRenderedRelease> UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues,
             CancellationToken cancellationToken) =>
             inner.UpgradeInstallDryRunAsync(release, Resolve(chart), version, @namespace, valuesFiles, setValues,
