@@ -248,7 +248,13 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
                          .Distinct(StringComparer.Ordinal))
             {
                 var pods = await listPods(ns, selector, cancellationToken);
-                if (AnyOtherLiveOperatorPod(self, pods ?? []))
+                if (pods == null)
+                {
+                    // No list is no answer: fail closed.
+                    return null;
+                }
+
+                if (AnyOtherLiveOperatorPod(self, pods))
                 {
                     return true;
                 }

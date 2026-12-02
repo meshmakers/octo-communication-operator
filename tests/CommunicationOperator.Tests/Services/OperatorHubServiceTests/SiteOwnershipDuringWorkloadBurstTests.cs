@@ -111,7 +111,8 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
 
             if (_crCreated.TryAdd((tenantId, siteRtId), DateTime.UtcNow))
             {
-                _ = Task.Run(() => _siteService.RegisterDeploymentSiteAsync(Entity(tenantId, siteRtId), CancellationToken.None));
+                _ = Task.Run(() => _siteService.RegisterDeploymentSiteAsync(Entity(tenantId, siteRtId, _reconciledCrCreatedUtc.Value),
+                    CancellationToken.None));
                 return Task.FromResult(true);
             }
 
@@ -146,6 +147,9 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
     };
 
     private readonly ConcurrentDictionary<(string, string), bool> _preexistingCrs = new();
+
+    // Creation time the simulated CR reconcile hands the site service (null = now).
+    private readonly System.Runtime.CompilerServices.StrongBox<DateTime?> _reconciledCrCreatedUtc = new();
 
     /// <summary>
     /// The operator restarts (first connect, no reconnect): the controller lists the existing sites and the new one,
@@ -260,6 +264,9 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
     {
         // Kassandra round 1, finding 1: the CD replaces the operator pod during the burst; the new tenant's site
         // exists at the controller, its CR does not. On the first connect the CR is created - the site is new.
+        // Round 2: the reconcile cache reports an old creation time, so only the "CR created now" mark can make the
+        // site new - the CR-age fallback cannot.
+        _reconciledCrCreatedUtc.Value = DateTime.UtcNow - TimeSpan.FromHours(1);
         var siteCreated = DateTime.UtcNow;
         await StartAfterRestartWithAsync(new DeployedDeploymentSiteDto { TenantId = NewTenant, DeploymentSiteRtId = NewSiteRtId });
 
@@ -269,6 +276,7 @@ public sealed class SiteOwnershipDuringWorkloadBurstTests : IDisposable
         await Assert.That(owned).IsLessThan(OwnedWithin);
         await Assert.That(installing).IsLessThan(AdapterInstallingWithin);
         await Assert.That(_deployStarted.Count).IsLessThan(BurstSize + 1);
+        await Assert.That(_service.IsNewSite(NewTenant, NewSiteRtId)).IsTrue();
     }
 
     [Test]

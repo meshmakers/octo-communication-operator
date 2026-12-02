@@ -126,6 +126,15 @@ public class OperatorPodLivenessTests
     }
 
     [Test]
+    public async Task Core_ListWithoutItems_CannotTell()
+    {
+        var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", Self.Metadata.Name, "octo",
+            ReadSelf(Self), (_, _, _) => Task.FromResult<IList<V1Pod>>(null!), CancellationToken.None);
+
+        await Assert.That(result).IsNull();
+    }
+
+    [Test]
     public async Task Core_ReadSelfFails_CannotTell()
     {
         var result = await DeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync("octo", "not-a-pod", "octo",
