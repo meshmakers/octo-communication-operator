@@ -211,9 +211,9 @@ internal class ScaledWorkloadRedeployKindE2ETests
 
         public Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken, bool skipCrds = false) =>
             inner.UpgradeInstallAsync(release, Resolve(chart), version, @namespace, valuesFiles, setValues,
-                description, cancellationToken);
+                description, cancellationToken, skipCrds);
 
         public Task<HelmRenderedRelease> UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues,

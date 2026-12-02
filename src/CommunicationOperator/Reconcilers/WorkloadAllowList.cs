@@ -27,7 +27,7 @@ public sealed class WorkloadAllowListException(string message) : Exception(messa
 /// Rules (see <see cref="WorkloadAllowListOptions"/>): the repository URL is on <c>HelmRepositories</c>; every
 /// image of every object (manifest and every hook except pure test hooks, items of a <c>List</c> included) lies
 /// under an entry of <c>ImageRegistries</c>; no object names a namespace other than the target namespace; no object
-/// is cluster-scoped unless the chart is on <c>ClusterScopedCharts</c>. What cannot be read - a manifest YAMLDotNet
+/// (and no <c>crds/</c> file of the chart) is cluster-scoped unless the chart is on <c>ClusterScopedCharts</c>. What cannot be read - a manifest YAMLDotNet
 /// cannot load, a YAML merge key, an object without apiVersion or kind, a kind whose scope discovery cannot tell, an
 /// image reference that is no valid Docker reference - counts as a violation (fail closed).
 /// </remarks>
@@ -101,13 +101,18 @@ public static class WorkloadAllowList
             .OfType<string>()
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var repository = NormalizeRepositoryUrl(repositoryUrl);
         var chart = chartName?.Trim() ?? string.Empty;
-        var clusterScopedAllowed = repository != null && chart.Length > 0 &&
-                                   (options.ClusterScopedCharts ?? []).Any(entry => entry != null &&
-                                       string.Equals(NormalizeRepositoryUrl(entry.RepositoryUrl), repository,
-                                           StringComparison.Ordinal) &&
-                                       string.Equals(entry.ChartName?.Trim(), chart, StringComparison.Ordinal));
+        var clusterScopedAllowed = IsClusterScopedAllowed(repositoryUrl, chartName, options);
+
+        // The chart's own crds/ files are installed by helm outside manifest and hooks; a CRD is cluster-scoped.
+        if (!clusterScopedAllowed)
+        {
+            foreach (var crd in rendered.CrdFileNames)
+            {
+                violations.Add(new WorkloadAllowListViolation(ClusterScopedChartsRule,
+                    $"chart '{chart}' ships the CRD file '{crd}', and may not create cluster-scoped objects"));
+            }
+        }
 
         var objects = new List<(YamlMappingNode Node, string Source)>();
         ReadObjects(rendered.Manifest, "manifest", objects, violations);
@@ -130,6 +135,17 @@ public static class WorkloadAllowList
         }
 
         return violations;
+    }
+
+    /// <summary>True when (repository, chart) is on <c>ClusterScopedCharts</c>, compared after normalisation.</summary>
+    public static bool IsClusterScopedAllowed(string? repositoryUrl, string? chartName, WorkloadAllowListOptions options)
+    {
+        var repository = NormalizeRepositoryUrl(repositoryUrl);
+        var chart = chartName?.Trim() ?? string.Empty;
+        return repository != null && chart.Length > 0 &&
+               (options.ClusterScopedCharts ?? []).Any(entry => entry != null &&
+                   string.Equals(NormalizeRepositoryUrl(entry.RepositoryUrl), repository, StringComparison.Ordinal) &&
+                   string.Equals(entry.ChartName?.Trim(), chart, StringComparison.Ordinal));
     }
 
     private static void ReadObjects(string manifest, string source, List<(YamlMappingNode, string)> objects,
@@ -195,10 +211,19 @@ public static class WorkloadAllowList
             return;
         }
 
-        // A List (v1 List, or any *List with items) is flattened by helm's resource builder: its items are the
-        // objects that reach the API server, so each one is checked as an object of its own.
-        if (kind.EndsWith("List", StringComparison.Ordinal) && Child(node, "items") is YamlSequenceNode items)
+        // apimachinery decodes ANY object with a non-null `items` key as a list, whatever its kind, and helm's
+        // resource builder applies the items instead of the envelope: each item is checked as an object of its own,
+        // and an `items` that is no list of objects is refused.
+        var itemsNode = Child(node, "items");
+        if (itemsNode != null && !(itemsNode is YamlScalarNode itemsScalar && IsNullScalar(itemsScalar)))
         {
+            if (itemsNode is not YamlSequenceNode items)
+            {
+                violations.Add(new WorkloadAllowListViolation(RenderedManifestRule,
+                    $"{label} has an items key that is not a list of objects"));
+                return;
+            }
+
             if (listDepth >= 4)
             {
                 violations.Add(new WorkloadAllowListViolation(RenderedManifestRule,
@@ -374,10 +399,10 @@ public static class WorkloadAllowList
     }
 
     /// <summary>
-    /// True when the tree has only text keys, no merge key, no explicit tag other than <c>!!str</c> and stays within
-    /// the size limits. YAMLDotNet resolves
-    /// aliases to the anchored node, so an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by
-    /// the Kubernetes YAML decoder but not by YAMLDotNet, so it could hide a key from this check.
+    /// True when the tree has only untagged text keys, each once per mapping, no merge key, no explicit value tag
+    /// other than <c>!!str</c>, and stays within the size limits. YAMLDotNet resolves aliases to the anchored node, so
+    /// an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by the Kubernetes YAML decoder but not
+    /// by YAMLDotNet, so it could hide a key from this check.
     /// </summary>
     private static bool IsPlainTree(YamlNode node, int depth, ref int count)
     {
@@ -392,9 +417,16 @@ public static class WorkloadAllowList
         switch (node)
         {
             case YamlMappingNode mapping:
+                var keys = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var (key, value) in mapping.Children)
                 {
+                    // A key must be plain text: no merge key, no tag (`! kind`, `!!str kind` are other keys than `kind`
+                    // for YAMLDotNet, the same key for the Kubernetes decoder, where the last one wins), and no key
+                    // text twice in one mapping (a quoted and a plain `kind`).
                     if (key is not YamlScalarNode keyScalar || keyScalar.Value == "<<" ||
+                        (!keyScalar.Tag.IsEmpty &&
+                         !(keyScalar.Style is not YamlDotNet.Core.ScalarStyle.Plain && keyScalar.Tag.IsNonSpecific)) ||
+                        !keys.Add(keyScalar.Value ?? string.Empty) ||
                         !IsPlainTree(key, depth + 1, ref count))
                     {
                         return false;
@@ -422,8 +454,10 @@ public static class WorkloadAllowList
         }
     }
 
+    // By key text, not by YamlScalarNode equality (which includes the tag); IsPlainTree has refused tagged and
+    // repeated keys before any lookup.
     private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
+        mapping.Children.FirstOrDefault(c => c.Key is YamlScalarNode k && string.Equals(k.Value, key, StringComparison.Ordinal)).Value;
 
     private static string? ScalarText(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar && !IsNullScalar(scalar) ? scalar.Value : null;

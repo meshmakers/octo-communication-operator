@@ -380,6 +380,100 @@ internal class WorkloadAllowListTests
         await AssertRefused(violations, WorkloadAllowList.RenderedManifestRule, fragment);
     }
 
+    /// <summary>
+    /// Abuse case 9d (Kassandra round 1): apimachinery decodes ANY object with an <c>items</c> key as a list and helm
+    /// applies the items, whatever the envelope's kind - so a ConfigMap or Service envelope cannot hide them.
+    /// </summary>
+    [Test]
+    [Arguments("ConfigMap")]
+    [Arguments("Service")]
+    public async Task ItemsOnAnyKind_AreCheckedAsObjects(string envelopeKind)
+    {
+        var manifest = $$"""
+                         apiVersion: v1
+                         kind: {{envelopeKind}}
+                         metadata:
+                           name: x
+                         items:
+                           - apiVersion: v1
+                             kind: Pod
+                             metadata:
+                               name: p
+                               namespace: kube-system
+                             spec:
+                               containers:
+                                 - name: c
+                                   image: evil.io/x:1
+                           - apiVersion: rbac.authorization.k8s.io/v1
+                             kind: ClusterRoleBinding
+                             metadata:
+                               name: b
+                         """;
+
+        var violations = await CheckAsync(manifest);
+
+        await AssertRefused(violations, WorkloadAllowList.ImageRegistriesRule, $"item of {envelopeKind}");
+        await AssertRefused(violations, WorkloadAllowList.TargetNamespaceRule, "Pod/p");
+        await AssertRefused(violations, WorkloadAllowList.ClusterScopedChartsRule, "ClusterRoleBinding/b");
+    }
+
+    [Test]
+    public async Task ItemsThatAreNoListOfObjects_AreRefused()
+    {
+        var text = await CheckAsync("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\nitems: evil\n");
+        var scalars = await CheckAsync("apiVersion: v1\nkind: List\nitems:\n  - just text\n");
+        var nullItems = await CheckAsync("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\nitems: null\n");
+
+        await AssertRefused(text, WorkloadAllowList.RenderedManifestRule, "items key that is not a list");
+        await AssertRefused(scalars, WorkloadAllowList.RenderedManifestRule, "is not a Kubernetes object");
+        await Assert.That(nullItems).IsEmpty();
+    }
+
+    /// <summary>
+    /// Abuse case 9e (Kassandra round 1): a tagged or quoted second key is another key for YAMLDotNet but the same key
+    /// for the Kubernetes decoder (the last one wins), so it could swap the kind or the namespace under the check.
+    /// </summary>
+    [Test]
+    [Arguments("apiVersion: v1\nkind: ConfigMap\n! kind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: evil.io/x\n")]
+    [Arguments("apiVersion: v1\nkind: ConfigMap\n!!str kind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: evil.io/x\n")]
+    [Arguments("apiVersion: v1\nkind: ConfigMap\n\"kind\": Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: evil.io/x\n")]
+    [Arguments("apiVersion: v1\nkind: Service\nmetadata:\n  name: p\n  namespace: octo\n  !!str namespace: kube-system\n")]
+    public async Task TaggedOrRepeatedKey_IsRefused(string manifest)
+    {
+        var violations = await CheckAsync(manifest);
+
+        // YAMLDotNet either refuses the document (same key twice) or the check refuses the tagged or repeated key.
+        await AssertRefused(violations, WorkloadAllowList.RenderedManifestRule, string.Empty);
+    }
+
+    [Test]
+    public async Task QuotedAnnotationKey_IsAccepted()
+    {
+        var violations = await CheckAsync(
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n  annotations:\n    \"helm.sh/hook\": pre-install\n    'example.test/x': y\n");
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    /// <summary>Abuse case 8b (Kassandra round 1): the chart's crds/ files are installed outside manifest and hooks.</summary>
+    [Test]
+    public async Task CrdFilesOfTheChart_CountAsClusterScoped()
+    {
+        var rendered = new HelmRenderedRelease("1.2.3", string.Empty, [], ["crds/thing.yaml"]);
+        var listed = new WorkloadAllowListOptions
+        {
+            ClusterScopedCharts = [new WorkloadAllowListChartOptions { RepositoryUrl = Repository, ChartName = Chart }],
+        };
+
+        var unlisted = await WorkloadAllowList.ManifestViolationsAsync(rendered, Namespace, Repository, Chart, Options,
+            Discovery, CancellationToken.None);
+        var allowed = await WorkloadAllowList.ManifestViolationsAsync(rendered, Namespace, Repository, Chart, listed,
+            Discovery, CancellationToken.None);
+
+        await AssertRefused(unlisted, WorkloadAllowList.ClusterScopedChartsRule, "crds/thing.yaml");
+        await Assert.That(allowed).IsEmpty();
+    }
+
     [Test]
     public async Task NoRenderedRelease_IsRefused()
     {

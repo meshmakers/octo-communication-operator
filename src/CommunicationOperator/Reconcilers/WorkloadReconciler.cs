@@ -419,8 +419,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 try
                 {
+                    // AB#10274: CRDs of sub-charts are not in the dry run's JSON; an enforcing operator skips every
+                    // crds/ directory of a chart that may not create cluster-scoped objects.
+                    var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
+                                   !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
+                                       allowList);
                     await _helm.UpgradeInstallAsync(release, chartRef,
-                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken);
+                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
+                        skipCrds);
                     // Only after the install: the Deployments the reference is written to are
                     // created by helm, so there is nothing to stamp before this point.
                     await ApplyDeploymentSiteOwnerReferenceAsync(release, ns, ownerReference, deployToken);

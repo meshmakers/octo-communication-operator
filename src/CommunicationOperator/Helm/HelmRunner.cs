@@ -46,10 +46,16 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
 
     public async Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool skipCrds = false)
     {
         var args = BuildUpgradeArgs(release, chart, version, @namespace, valuesFiles, setValues, dryRunServer: false,
             forceConflicts: options.Value.Helm.ForceConflicts, description);
+        if (skipCrds)
+        {
+            // AB#10274: the CRDs of crds/ directories (the chart's and its sub-charts') are installed outside the
+            // manifest the allow-list checked; an enforcing operator never installs them for an unlisted chart.
+            args.Add("--skip-crds");
+        }
 
         var result = await invoker.InvokeAsync(args, cancellationToken);
         if (result.ExitCode != 0)
@@ -90,9 +96,11 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
 
     /// <summary>
     /// Reads the release JSON of <c>helm upgrade --dry-run=server -o json</c>: <c>chart.metadata.version</c>,
-    /// <c>manifest</c> and <c>hooks[]</c> (<c>path</c>, <c>manifest</c>, <c>events</c>). <c>null</c> when the text is
-    /// not a JSON object, carries neither a manifest nor a hooks list, or has a hook entry that is no object. Internal
-    /// so the contract is testable without a helm binary.
+    /// <c>manifest</c>, <c>hooks[]</c> (<c>path</c>, <c>manifest</c>, <c>events</c>) and the <c>crds/</c> entries of
+    /// <c>chart.files</c>. Helm leaves out an empty manifest and an empty hooks list, so a release object (one with a
+    /// <c>name</c>, <c>manifest</c> or <c>hooks</c>) without them is an empty release. <c>null</c> when the text is
+    /// not a JSON object, is no release, or has a manifest, hooks list or hook entry of the wrong type. Internal so
+    /// the contract is testable without a helm binary.
     /// </summary>
     internal static HelmRenderedRelease? ParseRenderedRelease(string releaseJson)
     {
@@ -105,11 +113,13 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
                 return null;
             }
 
-            var hasManifest = root.TryGetProperty("manifest", out var manifestElement) &&
-                              manifestElement.ValueKind == System.Text.Json.JsonValueKind.String;
-            var hasHooks = root.TryGetProperty("hooks", out var hooksElement) &&
-                           hooksElement.ValueKind == System.Text.Json.JsonValueKind.Array;
-            if (!hasManifest && !hasHooks)
+            var manifestPresent = root.TryGetProperty("manifest", out var manifestElement);
+            var hooksPresent = root.TryGetProperty("hooks", out var hooksElement);
+            var hasManifest = manifestPresent && manifestElement.ValueKind == System.Text.Json.JsonValueKind.String;
+            var hasHooks = hooksPresent && hooksElement.ValueKind == System.Text.Json.JsonValueKind.Array;
+            if ((manifestPresent && !hasManifest && manifestElement.ValueKind != System.Text.Json.JsonValueKind.Null) ||
+                (hooksPresent && !hasHooks && hooksElement.ValueKind != System.Text.Json.JsonValueKind.Null) ||
+                !(root.TryGetProperty("name", out _) || manifestPresent || hooksPresent))
             {
                 return null;
             }
@@ -123,6 +133,24 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
                 versionElement.ValueKind == System.Text.Json.JsonValueKind.String)
             {
                 chartVersion = versionElement.GetString();
+            }
+
+            var crdFiles = new List<string>();
+            if (root.TryGetProperty("chart", out var chartForFiles) &&
+                chartForFiles.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                chartForFiles.TryGetProperty("files", out var files) &&
+                files.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var file in files.EnumerateArray())
+                {
+                    if (file.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        file.TryGetProperty("name", out var fileName) &&
+                        fileName.ValueKind == System.Text.Json.JsonValueKind.String &&
+                        (fileName.GetString() ?? string.Empty).StartsWith("crds/", StringComparison.Ordinal))
+                    {
+                        crdFiles.Add(fileName.GetString()!);
+                    }
+                }
             }
 
             var hooks = new List<HelmRenderedHook>();
@@ -155,7 +183,7 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
             }
 
             return new HelmRenderedRelease(chartVersion,
-                hasManifest ? manifestElement.GetString() ?? string.Empty : string.Empty, hooks);
+                hasManifest ? manifestElement.GetString() ?? string.Empty : string.Empty, hooks, crdFiles);
         }
         catch (System.Text.Json.JsonException)
         {

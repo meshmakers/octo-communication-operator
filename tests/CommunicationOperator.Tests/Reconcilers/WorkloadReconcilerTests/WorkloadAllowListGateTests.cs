@@ -3,6 +3,9 @@ using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
+using Meshmakers.Octo.Communication.Operator.Tests.Common;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
@@ -49,7 +52,7 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
             .Returns(new HelmRenderedRelease(chartVersion, manifest, []));
 
     private Task NoInstall() => Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!,
-        default!, default!, default!, default, default);
+        default!, default!, default!, default, default, default);
 
     /// <summary>Abuse case 10: a foreign repository is refused before a secret is written or helm runs.</summary>
     [Test]
@@ -88,17 +91,53 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
         await NoInstall();
     }
 
-    /// <summary>Abuse case 12, Audit: the same deploy goes on (nothing changes before Enforce).</summary>
+    /// <summary>Abuse case 12, Audit: the same deploy goes on (nothing changes before Enforce) and every rule is logged.</summary>
     [Test]
-    public async Task Audit_ForeignRepositoryAndImage_DeployGoesOn()
+    public async Task Audit_ForeignRepositoryAndImage_DeployGoesOn_AndLogsEachRule()
     {
+        var logger = new CapturingLogger<WorkloadReconciler>();
+        var reconciler = new WorkloadReconciler(Helm, Gateway, Diagnostics,
+            new ServiceCollection().AddSingleton(Hub).BuildServiceProvider(),
+            Microsoft.Extensions.Options.Options.Create(Options),
+            new StaticOptionsMonitor<WorkloadAllowListOptions>(AllowList), logger);
         RenderAs(ForeignImageManifest);
 
-        await Reconciler.DeployAsync(Dto("https://attacker.example/charts"), CancellationToken.None);
+        await reconciler.DeployAsync(Dto("https://attacker.example/charts"), CancellationToken.None);
 
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "1.2.3", DeploymentSiteNamespace,
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(), false);
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning &&
+                                                 e.Message.StartsWith("Workload allow-list (Audit)", StringComparison.Ordinal) &&
+                                                 e.Message.Contains("would be refused in Enforce", StringComparison.Ordinal))
+            .Select(e => e.Message).ToList();
+        await Assert.That(warnings.Count).IsEqualTo(2);
+        await Assert.That(warnings.Any(w => w.Contains(WorkloadAllowList.HelmRepositoriesRule))).IsTrue();
+        await Assert.That(warnings.Any(w => w.Contains(WorkloadAllowList.ImageRegistriesRule) && w.Contains("evil.io/x:1"))).IsTrue();
+        await Assert.That(warnings.Any(w => w.Contains("p@ss"))).IsFalse();
+    }
+
+    /// <summary>Abuse case 8b: an enforcing operator never installs crds/ directories (sub-charts included) of an unlisted chart.</summary>
+    [Test]
+    [Arguments(WorkloadAllowListMode.Enforce, false, true)]
+    [Arguments(WorkloadAllowListMode.Enforce, true, false)]
+    [Arguments(WorkloadAllowListMode.Audit, false, false)]
+    public async Task SkipCrds_OnlyWhenEnforcingForAnUnlistedChart(WorkloadAllowListMode mode, bool listed, bool skip)
+    {
+        AllowList.Mode = mode;
+        if (listed)
+        {
+            AllowList.ClusterScopedCharts =
+                [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedRepository, ChartName = "voest-app" }];
+        }
+
+        RenderAs(AllowedManifest);
+
+        await Reconciler.DeployAsync(Dto(), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), skip);
     }
 
     [Test]
@@ -111,7 +150,7 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "1.2.3", DeploymentSiteNamespace,
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(), true);
     }
 
     /// <summary>Abuse case 11: an unpinned deploy installs exactly the chart version the dry run rendered and the check saw.</summary>
@@ -127,7 +166,7 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "2.4.0", DeploymentSiteNamespace,
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(), true);
     }
 
     /// <summary>Abuse case 13: a reconciliation re-dispatch (not yet deployed) is checked like a deploy.</summary>

@@ -312,7 +312,9 @@ internal class HelmRunnerTests
     [Arguments("")]
     [Arguments("Release \"rel\" has been upgraded. Happy Helming!")]
     [Arguments("[]")]
-    [Arguments("{\"name\":\"rel\"}")]
+    [Arguments("{\"info\":{}}")]
+    [Arguments("{\"name\":\"rel\",\"manifest\":5}")]
+    [Arguments("{\"name\":\"rel\",\"hooks\":{}}")]
     [Arguments("{\"manifest\":\"\",\"hooks\":[\"not an object\"]}")]
     public async Task UpgradeInstallDryRunAsync_OutputThatIsNoRelease_Throws(string stdout)
     {
@@ -324,6 +326,40 @@ internal class HelmRunnerTests
             .Throws<HelmException>();
 
         await Assert.That(ex!.StdErr).Contains("no readable release");
+    }
+
+    /// <summary>
+    /// AB#10274 (Kassandra round 1): helm leaves out an empty manifest and an empty hooks list, so a chart that renders
+    /// nothing is an empty release, not a failure - also in Audit. The crds/ files of the chart are read from chart.files.
+    /// </summary>
+    [Test]
+    public async Task UpgradeInstallDryRunAsync_ReleaseWithoutManifestOrHooks_IsEmpty_AndCrdFilesAreRead()
+    {
+        const string json = """
+            {"name":"rel","chart":{"metadata":{"version":"1.0.0"},
+             "files":[{"name":"crds/thing.yaml","data":"eA=="},{"name":"README.md","data":"eA=="},{"name":5}]}}
+            """;
+        _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(0, json, string.Empty));
+
+        var rendered = await _runner.UpgradeInstallDryRunAsync("rel", "repo/app", "", "octo", [],
+            new Dictionary<string, string>(), CancellationToken.None);
+
+        await Assert.That(rendered.Manifest).IsEmpty();
+        await Assert.That(rendered.Hooks).IsEmpty();
+        await Assert.That(rendered.CrdFileNames).IsEquivalentTo(["crds/thing.yaml"]);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task UpgradeInstallAsync_SkipCrds_AddsTheFlagOnlyWhenAsked(bool skip)
+    {
+        await _runner.UpgradeInstallAsync("rel", "repo/chart", "1.0.0", "octo", [],
+            new Dictionary<string, string>(), null, CancellationToken.None, skip);
+
+        await _invoker.Received(1).InvokeAsync(
+            Arg.Is<IReadOnlyList<string>>(a => a.Contains("--skip-crds") == skip), Arg.Any<CancellationToken>());
     }
 
     /// <summary>AB#10274: a failed dry run never carries its stdout (the rendered release, Secrets included).</summary>

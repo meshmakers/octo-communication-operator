@@ -9,7 +9,15 @@ namespace Meshmakers.Octo.Communication.Operator.Helm;
 /// the output did not carry one.</param>
 /// <param name="Manifest">The release manifest: the non-hook objects, as multi-document YAML.</param>
 /// <param name="Hooks">The release hooks.</param>
-public sealed record HelmRenderedRelease(string? ChartVersion, string Manifest, IReadOnlyList<HelmRenderedHook> Hooks);
+/// <param name="CrdFiles">The files of the chart's own <c>crds/</c> directory (<c>chart.files</c>). Helm installs them on
+/// the first install, outside manifest and hooks. CRDs of sub-charts are not in the JSON; the reconciler covers them
+/// with <c>--skip-crds</c> in Enforce.</param>
+public sealed record HelmRenderedRelease(string? ChartVersion, string Manifest, IReadOnlyList<HelmRenderedHook> Hooks,
+    IReadOnlyList<string>? CrdFiles = null)
+{
+    /// <summary>The chart's <c>crds/</c> files; empty when there are none.</summary>
+    public IReadOnlyList<string> CrdFileNames => CrdFiles ?? [];
+}
 
 /// <summary>One hook of a rendered release.</summary>
 /// <param name="Path">The template path helm reports for the hook, for messages.</param>
