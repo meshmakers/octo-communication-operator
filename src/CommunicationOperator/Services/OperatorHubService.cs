@@ -44,6 +44,27 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     // rejected by controller builds that pre-date the on-demand lifecycle.
     private int _scaleStatusUnsupportedLogged;
 
+    // AB#10423: the SignalR client runs the hub handlers of one connection one after the other.
+    // Workload commands (helm installs, ~45 s each) therefore run in this queue - one at a time per
+    // helm release, WorkloadCommandConcurrency releases in parallel - and their handlers return at
+    // once, so site and tenant messages are never held back behind a burst of installs. Created on
+    // first use, so the options are read when the first command arrives.
+    private readonly Lazy<KeyedWorkQueue> _workloadQueue;
+
+    // Tenant pre-update handling waits a few seconds between unregister and re-register; it runs
+    // here, one at a time per tenant, instead of on the hub handler.
+    private readonly Lazy<KeyedWorkQueue> _tenantQueue;
+
+    // AB#10423: deployment sites the controller handed to this operator as new (DeploymentSiteDeployed, or a site
+    // first seen on a reconnect) and when. Workload commands of such a site go into the priority lane of the
+    // workload queue for NewSitePriorityWindow: a new tenant waiting for its first adapter must not queue behind
+    // a rollout of upgrades to adapters that keep running meanwhile.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TenantId, string DeploymentSiteRtId), DateTimeOffset>
+        _newSites = new();
+
+    /// <summary>How long the workload commands of a new deployment site take the priority lane (AB#10423).</summary>
+    internal TimeSpan NewSitePriorityWindow { get; set; } = TimeSpan.FromMinutes(10);
+
     public OperatorHubService(
         ILogger<OperatorHubService> logger,
         IOptions<OperatorOptions> options,
@@ -57,6 +78,10 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         _clientFactory = clientFactory;
         _deploymentSiteManager = deploymentSiteManager;
         _workloadReconciler = workloadReconciler;
+        _workloadQueue = new Lazy<KeyedWorkQueue>(
+            () => new KeyedWorkQueue(_logger, "workload", _options.WorkloadCommandConcurrency));
+        _tenantQueue = new Lazy<KeyedWorkQueue>(
+            () => new KeyedWorkQueue(_logger, "tenant pre-update", int.MaxValue));
         // IDeploymentSiteService is resolved lazily to break the DI cycle: DeploymentSiteService
         // depends on IOperatorHubInvoker (this class), and we depend on
         // IDeploymentSiteService here. Both are singletons; lazy resolution defers the
@@ -270,9 +295,34 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // edge cluster too.
             if (_options.AutoManageDeploymentSites)
             {
+                // AB#10423: on a reconnect, a site this operator did not own yet is new (e.g. created while the
+                // connection was down) and gets the priority lane. On the first connect after a start every site
+                // is unowned, so none is marked - that would make every site a priority one.
+                var ownedBefore = isReconnect
+                    ? deploymentSiteService.GetDeploymentSites()
+                        .Select(s => (s.Entity.Spec.TenantId, s.Entity.Spec.DeploymentSiteRtId))
+                        .ToHashSet()
+                    : null;
                 foreach (var deploymentSite in deployedDeploymentSites)
                 {
-                    await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    if (ownedBefore != null
+                        && !ownedBefore.Contains((deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId)))
+                    {
+                        MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    }
+
+                    // AB#10423: one site whose CR cannot be created must not stop the CRs of the
+                    // others nor the registration replay below.
+                    try
+                    {
+                        await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex,
+                            "Failed to create DeploymentSite CR for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} on (re)connect",
+                            deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+                    }
                 }
             }
             else if (deployedDeploymentSites.Length > 0)
@@ -357,12 +407,14 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
         var registrationRetryTask = RetryDeploymentSiteRegistrationLoopAsync(client, stoppingToken);
 
+        var failedConnects = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await client.StartAsync(onReconnect, stoppingToken);
                 client.EnableReconnect(onReconnect);
+                failedConnects = 0;
 
                 _logger.LogInformation("Operator hub connected, waiting for deployment site events");
 
@@ -375,8 +427,20 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Operator hub connection failed, retrying in 30 seconds");
-                await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+                // AB#10423: 2 s, 4 s, 8 s … 30 s - a controller that restarts together with the
+                // operator is usually back within seconds.
+                failedConnects++;
+                var delay = ConnectRetryDelay(failedConnects);
+                _logger.LogError(ex, "Operator hub connection failed, retrying in {RetrySeconds} seconds",
+                    delay.TotalSeconds);
+                try
+                {
+                    await Task.Delay(delay, stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
 
@@ -443,14 +507,20 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             {
                 var tenantId = deploymentSite.Entity.Spec.TenantId;
                 var deploymentSiteRtId = deploymentSite.Entity.Spec.DeploymentSiteRtId;
+                var failuresBefore = deploymentSite.ConsecutiveRegistrationFailures;
                 try
                 {
                     await client.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
                     deploymentSite.IsRegistered = true;
                     deploymentSite.ResetRegistrationBackoff();
+                    // AB#10423: this loop also registers sites that were never registered (first attempt
+                    // on a connection that was still connecting) or that a tenant pre-update unregistered -
+                    // not only rejected ones. The old text "after an earlier failure" sent a diagnosis the
+                    // wrong way.
                     _logger.LogInformation(
-                        "Recovered registration for deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}') after an earlier failure",
-                        deploymentSiteRtId, tenantId);
+                        "Registered deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}') from the registration retry loop " +
+                        "({FailureCount} failed retry attempt(s) before)",
+                        deploymentSiteRtId, tenantId, failuresBefore);
                     // Same follow-up as DeploymentSiteService.RegisterDeploymentSiteAsync: restore a
                     // DeploymentState that drifted while the deployment site was orphaned.
                     // Gated internally to Cloud mode; best-effort by contract.
@@ -460,13 +530,13 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 {
                     // Exponential back-off per deployment site (AB#8160): a registration the
                     // controller keeps rejecting — e.g. the tenant was deleted while the
-                    // DeploymentSite CR survived — must not hit the controller every interval
-                    // forever. 1x, 2x, 4x ... the interval, capped at RegistrationRetryMaxBackoffFactor.
+                    // DeploymentSite CR survived — must not hit the controller every tick
+                    // forever. AB#10423: short first steps (seconds), capped at
+                    // DeploymentSiteRegistrationRetryMaxSeconds.
                     deploymentSite.ConsecutiveRegistrationFailures++;
-                    var factor = Math.Min(
-                        Math.Pow(2, deploymentSite.ConsecutiveRegistrationFailures - 1),
-                        RegistrationRetryMaxBackoffFactor);
-                    var backoff = TimeSpan.FromSeconds(_options.DeploymentSiteRegistrationRetrySeconds * factor);
+                    var backoff = RegistrationBackoff(deploymentSite.ConsecutiveRegistrationFailures,
+                        _options.DeploymentSiteRegistrationRetrySeconds,
+                        _options.DeploymentSiteRegistrationRetryMaxSeconds);
                     deploymentSite.NextRegistrationAttempt = DateTimeOffset.UtcNow + backoff;
                     _logger.LogWarning(ex,
                         "Registration retry failed for deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}'), " +
@@ -479,11 +549,21 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     }
 
     /// <summary>
-    /// Upper bound of the per-deployment-site back-off of the registration retry loop,
-    /// as a multiple of <see cref="OperatorOptions.DeploymentSiteRegistrationRetrySeconds"/>
-    /// (32 x 30 s = 16 min with the default interval).
+    /// Back-off of the registration retry loop after <paramref name="consecutiveFailures"/> failed attempts
+    /// (AB#8160, AB#10423): 1x, 2x, 4x … <paramref name="baseSeconds"/>, never more than
+    /// <paramref name="maxSeconds"/> and never less than <paramref name="baseSeconds"/>.
     /// </summary>
-    internal const double RegistrationRetryMaxBackoffFactor = 32;
+    internal static TimeSpan RegistrationBackoff(int consecutiveFailures, double baseSeconds, double maxSeconds)
+    {
+        var cap = Math.Max(baseSeconds, maxSeconds);
+        var exponent = Math.Clamp(consecutiveFailures - 1, 0, 30);
+        return TimeSpan.FromSeconds(Math.Min(baseSeconds * Math.Pow(2, exponent), cap));
+    }
+
+    /// <summary>Delay before the next connect attempt after <paramref name="failedConnects"/> failed ones:
+    /// 2 s, 4 s, 8 s, 16 s, then 30 s (AB#10423).</summary>
+    internal static TimeSpan ConnectRetryDelay(int failedConnects) =>
+        TimeSpan.FromSeconds(Math.Min(2 * Math.Pow(2, Math.Clamp(failedConnects - 1, 0, 10)), 30));
 
     public async Task DeploymentSiteDeployedAsync(DeployedDeploymentSiteDto deploymentSite)
     {
@@ -503,6 +583,9 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             return;
         }
 
+        // AB#10423: runs on the hub handler (never in the workload queue), so the CR is created - and the CR
+        // reconcile registers the site - within seconds even while a burst of helm installs runs.
+        MarkNewSite(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
         try
         {
             await _deploymentSiteManager.CreateDeploymentSiteAsync(deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
@@ -541,13 +624,60 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    public async Task WorkloadDeployedAsync(WorkloadDeployedDto workload)
+    /// <summary>
+    /// Hub handler: queues the deploy in the workload queue (one at a time per release) and returns at once, so
+    /// the connection's next message is handled without waiting for helm (AB#10423).
+    /// </summary>
+    public Task WorkloadDeployedAsync(WorkloadDeployedDto workload)
     {
         _logger.LogInformation(
             "Workload deployed event received: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}', type '{WorkloadType}', chart '{ChartName}:{ChartVersion}'",
             workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadName,
             workload.WorkloadType, workload.ChartName, workload.ChartVersion);
 
+        EnqueueWorkloadCommand(workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadRtId,
+            $"deploy of workload '{workload.WorkloadName}' (tenant '{workload.TenantId}')",
+            () => RunWorkloadDeployAsync(workload));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Completes when every queued workload command has finished. For tests and diagnostics.</summary>
+    internal Task WhenWorkloadCommandsIdleAsync() =>
+        _workloadQueue.IsValueCreated ? _workloadQueue.Value.WhenIdleAsync() : Task.CompletedTask;
+
+    /// <summary>Completes when every queued tenant pre-update has finished. For tests.</summary>
+    internal Task WhenTenantCommandsIdleAsync() =>
+        _tenantQueue.IsValueCreated ? _tenantQueue.Value.WhenIdleAsync() : Task.CompletedTask;
+
+    private void EnqueueWorkloadCommand(string tenantId, string deploymentSiteRtId, string workloadRtId,
+        string description, Func<Task> work)
+    {
+        // Key = the helm release: two helm operations on one release never run at once, and the
+        // commands of a release keep the order the controller sent them in.
+        var release = WorkloadReconciler.ReleaseName(tenantId, workloadRtId);
+        var priority = IsNewSite(tenantId, deploymentSiteRtId);
+        if (!_workloadQueue.Value.Enqueue(release, description, work, priority))
+        {
+            _logger.LogWarning("Operator is stopping; dropped {Description}", description);
+        }
+    }
+
+    private void MarkNewSite(string tenantId, string deploymentSiteRtId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        _newSites[(tenantId, deploymentSiteRtId)] = now;
+        foreach (var expired in _newSites.Where(e => now - e.Value > NewSitePriorityWindow).Select(e => e.Key).ToArray())
+        {
+            _newSites.TryRemove(expired, out _);
+        }
+    }
+
+    internal bool IsNewSite(string tenantId, string deploymentSiteRtId) =>
+        _newSites.TryGetValue((tenantId, deploymentSiteRtId), out var since)
+        && DateTimeOffset.UtcNow - since <= NewSitePriorityWindow;
+
+    private async Task RunWorkloadDeployAsync(WorkloadDeployedDto workload)
+    {
         bool success;
         string? statusMessage;
         string? installedChartVersion = null;
@@ -638,12 +768,21 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         });
     }
 
-    public async Task ScaleWorkloadAsync(ScaleWorkloadDto workload)
+    /// <summary>Hub handler: queues the scale behind the earlier commands of the release (AB#10423).</summary>
+    public Task ScaleWorkloadAsync(ScaleWorkloadDto workload)
     {
         _logger.LogInformation(
             "Workload scale event received: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}', replicas {Replicas}",
             workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadName, workload.Replicas);
 
+        EnqueueWorkloadCommand(workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadRtId,
+            $"scale of workload '{workload.WorkloadName}' to {workload.Replicas} (tenant '{workload.TenantId}')",
+            () => RunWorkloadScaleAsync(workload));
+        return Task.CompletedTask;
+    }
+
+    private async Task RunWorkloadScaleAsync(ScaleWorkloadDto workload)
+    {
         bool success;
         string? statusMessage;
         try
@@ -711,11 +850,21 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    public async Task WorkloadUndeployedAsync(WorkloadUndeployedDto workload)
+    /// <summary>Hub handler: queues the undeploy behind the earlier commands of the release (AB#10423).</summary>
+    public Task WorkloadUndeployedAsync(WorkloadUndeployedDto workload)
     {
         _logger.LogInformation(
             "Workload undeployed event received: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}', type '{WorkloadType}'",
             workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadName, workload.WorkloadType);
+
+        EnqueueWorkloadCommand(workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadRtId,
+            $"undeploy of workload '{workload.WorkloadName}' (tenant '{workload.TenantId}')",
+            () => RunWorkloadUndeployAsync(workload));
+        return Task.CompletedTask;
+    }
+
+    private async Task RunWorkloadUndeployAsync(WorkloadUndeployedDto workload)
+    {
         try
         {
             await _workloadReconciler.UndeployAsync(workload, CancellationToken.None);
@@ -728,9 +877,42 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    public async Task PreUpdateTenantAsync(string tenantId)
+    /// <summary>
+    /// Hub handler: the pre-update unregisters the tenant's sites, waits a few seconds and registers them again.
+    /// It runs in the tenant queue (one at a time per tenant) so the wait never holds back the connection's
+    /// next message (AB#10423).
+    /// </summary>
+    public Task PreUpdateTenantAsync(string tenantId)
     {
         _logger.LogInformation("Pre-update tenant event received: tenant '{TenantId}'", tenantId);
+        if (!_tenantQueue.Value.Enqueue(tenantId, $"pre-update of tenant '{tenantId}'",
+                () => RunPreUpdateTenantAsync(tenantId)))
+        {
+            _logger.LogWarning("Operator is stopping; dropped the pre-update of tenant '{TenantId}'", tenantId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        if (_workloadQueue.IsValueCreated)
+        {
+            _workloadQueue.Value.Dispose();
+        }
+
+        if (_tenantQueue.IsValueCreated)
+        {
+            _tenantQueue.Value.Dispose();
+        }
+
+        base.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private async Task RunPreUpdateTenantAsync(string tenantId)
+    {
         try
         {
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();

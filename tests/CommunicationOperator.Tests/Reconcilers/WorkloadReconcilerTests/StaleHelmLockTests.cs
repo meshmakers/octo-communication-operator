@@ -86,6 +86,117 @@ internal class StaleHelmLockTests : WorkloadReconcilerTestsBase
             .GetSecretCreationTimestampAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+    // ---- AB#10423: an orphaned lock from before this pod started is cleared without waiting 10 minutes --------------
+
+    private void ArrangeYoungLockFromBeforeThisPod(int revision)
+    {
+        Reconciler.ProcessStartedUtc = DateTime.UtcNow - TimeSpan.FromSeconds(30);
+        Reconciler.LockOwnerGonePoll = TimeSpan.FromMilliseconds(20);
+        Reconciler.LockOwnerGoneWait = TimeSpan.FromMilliseconds(300);
+        Helm.GetLatestReleaseRevisionAsync(Release, DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(revision, "pending-install"));
+        // 2 min old: far under the 10-min threshold, but older than this pod (started 30 s ago).
+        Gateway.GetSecretCreationTimestampAsync(DeploymentSiteNamespace, LockSecret(revision), Arg.Any<CancellationToken>())
+            .Returns(DateTime.UtcNow - TimeSpan.FromMinutes(2));
+    }
+
+    [Test]
+    public async Task LockFromBeforeThisPod_NoOtherOperatorPodAlive_IsClearedAtOnce()
+    {
+        // The gerald-demo-1202 shape: the CD replaced the operator mid-install; the old pod is gone.
+        ArrangeYoungLockFromBeforeThisPod(1);
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        Received.InOrder(() =>
+        {
+            Gateway.DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(1), Arg.Any<CancellationToken>());
+            Helm.UpgradeInstallDryRunAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
+                DeploymentSiteNamespace, Arg.Any<IReadOnlyList<string>>(),
+                Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task LockFromBeforeThisPod_SecondReplicaAlive_IsLeftAlone()
+    {
+        // Two replicas (or an edge operator of the same chart next to us): the other pod may be running helm on
+        // this release right now. Never take its lock.
+        ArrangeYoungLockFromBeforeThisPod(2);
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(true);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.DidNotReceive()
+            .DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(2), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task LockFromBeforeThisPod_OtherPodsUnknown_IsLeftAlone()
+    {
+        // No permission to list pods, not in a pod, API error: fail closed.
+        ArrangeYoungLockFromBeforeThisPod(3);
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns((bool?)null);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.DidNotReceive()
+            .DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(3), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task LockFromBeforeThisPod_OutgoingPodGoesAwayDuringTheWait_IsCleared()
+    {
+        // Rolling update: the outgoing pod is still terminating at the first look, gone at the second.
+        ArrangeYoungLockFromBeforeThisPod(4);
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(true, false);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.Received(1)
+            .DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(4), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task LockFromBeforeThisPod_ReleasedByItsOwnerBeforeItWentAway_IsNotDeleted()
+    {
+        // The other pod finished its helm run (revision 5 deployed) and then went away: nothing to clear.
+        ArrangeYoungLockFromBeforeThisPod(5);
+        Helm.GetLatestReleaseRevisionAsync(Release, DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(5, "pending-install"), new HelmReleaseRevision(5, "deployed"));
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.DidNotReceive()
+            .DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(5), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task LockCreatedAfterThisPodStarted_IsNeverClearedEarly()
+    {
+        // A young lock newer than this pod cannot be an orphan of an earlier pod: only the 10-min rule applies.
+        Reconciler.ProcessStartedUtc = DateTime.UtcNow - TimeSpan.FromMinutes(30);
+        Helm.GetLatestReleaseRevisionAsync(Release, DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(6, "pending-upgrade"));
+        Gateway.GetSecretCreationTimestampAsync(DeploymentSiteNamespace, LockSecret(6), Arg.Any<CancellationToken>())
+            .Returns(DateTime.UtcNow - TimeSpan.FromMinutes(2));
+        Gateway.IsAnotherOperatorPodAliveAsync(DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.DidNotReceive()
+            .DeleteSecretAsync(DeploymentSiteNamespace, LockSecret(6), Arg.Any<CancellationToken>());
+        await Gateway.DidNotReceiveWithAnyArgs().IsAnotherOperatorPodAliveAsync(default!, default);
+    }
+
     [Test]
     public async Task HistoryLookupFails_DeployStillRuns()
     {

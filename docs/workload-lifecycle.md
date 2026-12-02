@@ -130,6 +130,12 @@ but it's also reachable from `UndeployAsync` via this dict.
   release in a `failed` state that takes a second uninstall to clear.
 - If no deploy is in flight: existing path unchanged.
 
+Since AB#10423 the hub handlers put every command of a release into one ordered lane of the
+workload queue ([operator-hub.md](operator-hub.md#hub-handlers-and-the-workload-queue)), so an
+undeploy from the controller reaches `UndeployAsync` only after the deploy of the same release has
+finished. The SignalR client ran the handlers one after the other before that too, so the cancel
+path above serves direct callers of the reconciler; it is not reached from the hub.
+
 Cancellation only works end-to-end because `HelmProcessInvoker.InvokeAsync`
 explicitly `process.Kill(entireProcessTree: true)` on
 `OperationCanceledException`. `WaitForExitAsync(ct)` alone throws but

@@ -840,10 +840,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// <summary>
     /// Clears an orphaned helm <c>pending-*</c> lock before a deploy (AB#4894). Best effort —
     /// any failure is logged and the deploy proceeds (and then fails on the lock exactly as it
-    /// would have without this recovery). The lock is only cleared when the pending release
-    /// secret is older than <see cref="StaleHelmLockThreshold"/>: this operator runs its deploy
-    /// queue serially, so the only legitimate concurrent helm run is on the outgoing pod during
-    /// a rolling upgrade — and that one either finishes or dies well within the threshold.
+    /// would have without this recovery). The lock is cleared when the pending release
+    /// secret is older than <see cref="StaleHelmLockThreshold"/>: this operator runs one helm
+    /// operation per release at a time (AB#10423 workload queue), so the only legitimate concurrent
+    /// helm run is on another operator pod (the outgoing pod during a rolling upgrade) — and that one
+    /// either finishes or dies well within the threshold. AB#10423: it is cleared sooner when it was
+    /// created before this pod started and no other operator pod is alive
+    /// (<see cref="WaitForLockOwnerGoneAsync"/>).
     /// </summary>
     private async Task TryClearStaleHelmLockAsync(string release, string ns, CancellationToken cancellationToken)
     {
@@ -862,9 +865,25 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 return;
             }
 
-            var age = DateTime.UtcNow - createdAt.Value.ToUniversalTime();
+            var createdAtUtc = createdAt.Value.ToUniversalTime();
+            var age = DateTime.UtcNow - createdAtUtc;
             if (age < StaleHelmLockThreshold)
             {
+                // AB#10423: a lock from before this pod started cannot be ours (this pod runs one helm operation
+                // per release at a time, and this is it). It is orphaned once no other operator pod is alive
+                // that could still be running helm on it - typically the outgoing pod of a rolling update.
+                // Every replica and every operator release of the chart in the namespace counts, so a second
+                // replica or an edge operator next to us keeps its lock.
+                if (createdAtUtc < ProcessStartedUtc
+                    && await WaitForLockOwnerGoneAsync(release, ns, latest.Revision, cancellationToken))
+                {
+                    _logger.LogWarning(
+                        "Release '{Release}' revision {Revision} is {Status} since before this operator pod started ({AgeMinutes:F1} min) and no other operator pod is alive (orphaned helm lock, AB#10423) — deleting release secret '{Secret}' to unblock the deploy",
+                        release, latest.Revision, latest.Status, age.TotalMinutes, lockSecret);
+                    await _gateway.DeleteSecretAsync(ns, lockSecret, cancellationToken);
+                    return;
+                }
+
                 _logger.LogInformation(
                     "Release '{Release}' revision {Revision} is {Status} but only {AgeMinutes:F1} min old — assuming a live helm run, not touching the lock",
                     release, latest.Revision, latest.Status, age.TotalMinutes);
@@ -884,6 +903,62 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         {
             _logger.LogWarning(e,
                 "Stale-lock check for release '{Release}' failed — proceeding with the deploy", release);
+        }
+    }
+
+    /// <summary>When this operator process started; a helm lock created before it was not created by it.</summary>
+    internal DateTime ProcessStartedUtc { get; set; } = ProcessStartTimeUtc;
+
+    private static readonly DateTime ProcessStartTimeUtc =
+        System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime();
+
+    /// <summary>How long a deploy waits for the other operator pods to go away before it falls back to
+    /// <see cref="StaleHelmLockThreshold"/> (AB#10423). Covers the termination of the outgoing pod of a rolling update.</summary>
+    internal TimeSpan LockOwnerGoneWait { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>Poll interval of <see cref="LockOwnerGoneWait"/>.</summary>
+    internal TimeSpan LockOwnerGonePoll { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// AB#10423: <c>true</c> when the pending revision <paramref name="revision"/> is still the newest one and no
+    /// other operator pod is alive - waits up to <see cref="LockOwnerGoneWait"/> for the other pods to go away.
+    /// <c>false</c> when another pod stays alive, when that cannot be told (fail closed) or when the lock went
+    /// away by itself.
+    /// </summary>
+    private async Task<bool> WaitForLockOwnerGoneAsync(string release, string ns, int revision,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + LockOwnerGoneWait;
+        var loggedWait = false;
+        while (true)
+        {
+            var otherAlive = await _gateway.IsAnotherOperatorPodAliveAsync(ns, cancellationToken);
+            if (otherAlive == null)
+            {
+                return false;
+            }
+
+            if (otherAlive == false)
+            {
+                // Re-read: the other pod may have finished (and released the lock) just before it went away.
+                var latest = await _helm.GetLatestReleaseRevisionAsync(release, ns, cancellationToken);
+                return latest is { IsPending: true } && latest.Revision == revision;
+            }
+
+            if (DateTime.UtcNow + LockOwnerGonePoll > deadline)
+            {
+                return false;
+            }
+
+            if (!loggedWait)
+            {
+                _logger.LogInformation(
+                    "Release '{Release}' revision {Revision} is locked since before this operator pod started and another operator pod is still alive — waiting up to {WaitSeconds:F0} s for it to go away",
+                    release, revision, LockOwnerGoneWait.TotalSeconds);
+                loggedWait = true;
+            }
+
+            await Task.Delay(LockOwnerGonePoll, cancellationToken);
         }
     }
 

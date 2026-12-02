@@ -32,6 +32,8 @@ public class ScaleWorkloadTests : OperatorHubServiceTestsBase
 
         await Service.ScaleWorkloadAsync(Dto());
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         await WorkloadReconciler.Received(1).ScaleAsync(
             Arg.Any<ScaleWorkloadDto>(), Arg.Any<CancellationToken>());
     }
@@ -47,6 +49,8 @@ public class ScaleWorkloadTests : OperatorHubServiceTestsBase
             .Returns(1);
 
         await Service.ScaleWorkloadAsync(Dto(replicas: 0));
+
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(1).ReportWorkloadScaleStatusAsync(
             Arg.Is<WorkloadScaleStatusDto>(s =>
@@ -73,6 +77,8 @@ public class ScaleWorkloadTests : OperatorHubServiceTestsBase
 
         await Service.ScaleWorkloadAsync(Dto(replicas: 1));
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         await setup.Client.Received(1).ReportWorkloadScaleStatusAsync(
             Arg.Is<WorkloadScaleStatusDto>(s =>
                 s.WorkloadRtId == WorkloadRtId
@@ -96,6 +102,7 @@ public class ScaleWorkloadTests : OperatorHubServiceTestsBase
         // Same rule as deploy/undeploy: one bad workload must not crash the
         // hub connection.
         await Service.ScaleWorkloadAsync(Dto());
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(1).ReportWorkloadScaleStatusAsync(
             Arg.Is<WorkloadScaleStatusDto>(s =>
@@ -122,8 +129,11 @@ public class ScaleWorkloadTests : OperatorHubServiceTestsBase
 
         await Service.ScaleWorkloadAsync(Dto());
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         // A second scale must still attempt the report (and swallow again).
         await Service.ScaleWorkloadAsync(Dto());
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(2).ReportWorkloadScaleStatusAsync(
             Arg.Any<WorkloadScaleStatusDto>());

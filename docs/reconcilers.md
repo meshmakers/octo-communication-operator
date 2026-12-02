@@ -241,10 +241,27 @@ a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.De
    can lose its lock): delete the secret and log a
    warning. Everything is best effort — any failure logs and lets the deploy proceed (and fail
    on the lock exactly as before).
+4. AB#10423 — sooner for a lock from before this pod: a younger lock whose secret was created
+   before this operator process started (`WorkloadReconciler.ProcessStartedUtc`) cannot be this
+   pod's (it runs one helm operation per release at a time). It is cleared at once when
+   `IDeploymentSiteKubernetesGateway.IsAnotherOperatorPodAliveAsync` reports that **no other**
+   operator pod is alive: every pod with this pod's `app.kubernetes.io/name` label — other
+   replicas, other operator releases of the chart such as an edge operator — in this pod's namespace
+   and the release namespace, alive until gone or `Succeeded`/`Failed` (a terminating pod counts).
+   While another pod is alive the deploy waits up to `LockOwnerGoneWait` (2 min, polled every 5 s)
+   for it to go away — the outgoing pod of a rolling update — then re-reads the history and clears
+   only the same pending revision. "Cannot tell" (not in a pod, no pod list permission, API error)
+   is fail-closed: only rule 3 applies. On a shared test cluster (2026-12-02) the old rule left an
+   adapter blocked ~15.5 min after an operator CD replaced the pod mid-install.
 
 Tests: `Reconcilers/WorkloadReconcilerTests/StaleHelmLockTests` (stale lock cleared before the
 dry-run, fresh pending lock untouched, healthy release never inspected, history failure never
-blocks the deploy) and the history/parse cases in `Helm/HelmRunnerTests`.
+blocks the deploy; AB#10423: lock from before this pod cleared when no other pod is alive, kept
+with a second replica alive or when that cannot be told, cleared once the outgoing pod went away,
+not deleted when its owner released it, a lock newer than this pod never cleared early),
+`Services/OperatorPodLivenessTests` (which pods count as alive: second replica, edge operator,
+terminating and pending pods yes; finished pods no) and the history/parse cases in
+`Helm/HelmRunnerTests`.
 
 ## Workload Allow-List: the Operator's Second Gate
 

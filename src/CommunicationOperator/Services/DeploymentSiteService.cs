@@ -204,6 +204,9 @@ public class DeploymentSiteService : IDeploymentSiteService, IOperatorHubCallbac
         {
             var entity = deploymentSite.Entity;
             deploymentSite.IsRegistered = false;
+            // AB#10423: keep the registration retry loop away from the site during the wait below; it used to
+            // re-register the site a moment after the unregister, which made the wait pointless.
+            deploymentSite.NextRegistrationAttempt = DateTimeOffset.UtcNow + PreUpdateReRegisterDelay;
             try
             {
                 await _hubInvoker.UnregisterDeploymentSiteAsync(entity.Spec.TenantId, entity.Spec.DeploymentSiteRtId);
