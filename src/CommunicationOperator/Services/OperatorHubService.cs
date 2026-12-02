@@ -550,6 +550,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
         bool success;
         string? statusMessage;
+        string? installedChartVersion = null;
         try
         {
             await _workloadReconciler.DeployAsync(workload, CancellationToken.None);
@@ -566,6 +567,14 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             statusMessage = ex.Message;
         }
 
+        // AB#10273: what helm actually installed - for an empty ChartVersion the version "the newest chart" resolved to.
+        // Outside the deploy try/catch, so a failed or slow lookup can never turn a successful install into a failure
+        // report; bounded, so a stalled API server cannot hold the report back.
+        if (success)
+        {
+            installedChartVersion = await ReadInstalledChartVersionAsync(workload);
+        }
+
         // Report the outcome back to the controller so the workload's
         // DeploymentState / StatusMessage on the runtime entity reflect what
         // actually happened in the cluster. Wrap the report in its own
@@ -574,7 +583,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         // next deploy attempt will set the state.
         try
         {
-            await ReportDeploymentStatusAsync(workload, success, statusMessage);
+            await ReportDeploymentStatusAsync(workload, success, statusMessage, installedChartVersion);
         }
         catch (Exception ex)
         {
@@ -584,7 +593,31 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    private async Task ReportDeploymentStatusAsync(WorkloadDeployedDto workload, bool success, string? statusMessage)
+    /// <summary>How long the operator waits for <c>helm list</c> after a successful deploy before it reports without a version.</summary>
+    internal static readonly TimeSpan InstalledChartVersionTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// AB#10273: the installed chart version for the deploy report, or <c>null</c> - never throws: a timeout,
+    /// cancellation or any failure of the lookup only means the report carries no version.
+    /// </summary>
+    private async Task<string?> ReadInstalledChartVersionAsync(WorkloadDeployedDto workload)
+    {
+        using var timeout = new CancellationTokenSource(InstalledChartVersionTimeout);
+        try
+        {
+            return await _workloadReconciler.GetInstalledChartVersionAsync(workload, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Could not read the installed chart version of workload '{WorkloadName}' (tenant '{TenantId}'); the report carries none",
+                workload.WorkloadName, workload.TenantId);
+            return null;
+        }
+    }
+
+    private async Task ReportDeploymentStatusAsync(WorkloadDeployedDto workload, bool success, string? statusMessage,
+        string? installedChartVersion = null)
     {
         var client = _client;
         if (client == null)
@@ -601,6 +634,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             WorkloadRtId = workload.WorkloadRtId,
             Success = success,
             StatusMessage = statusMessage,
+            InstalledChartVersion = success ? installedChartVersion : null,
         });
     }
 
