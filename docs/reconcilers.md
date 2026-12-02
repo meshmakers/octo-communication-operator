@@ -263,7 +263,7 @@ by these checks, in `Reconcilers/WorkloadAllowList.cs`:
 | `WorkloadAllowList:ImageRegistries` | Every value of a key `image` in every object of the manifest and of every hook (containers, initContainers, ephemeralContainers, CronJob and Job templates, custom resources), and image volumes (`image.reference`). By Docker's reference rules: no registry means `docker.io`, one segment means `docker.io/library/…`, a first segment with a dot, a port, `localhost` or an upper-case letter is the registry; matching on segment boundaries. A reference that is no valid reference is refused. ConfigMaps and Secrets carry no pod specs and are skipped. | After the dry run, before the real install. |
 | `WorkloadAllowList:TargetNamespace` | No `metadata.namespace` other than the workload's namespace. | Same. |
 | `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The chart's own `crds/` files (from `chart.files` of the dry run) count as cluster-scoped objects too, and an enforcing operator installs an unlisted chart with `--skip-crds`, so the `crds/` directories of sub-charts (not in the JSON) are never installed either. | Same. |
-| `WorkloadAllowList:RenderedManifest` | The dry run printed a release (helm leaves out an empty manifest and empty hooks: that is an empty release); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
+| `WorkloadAllowList:RenderedManifest` | The release the dry run printed (helm leaves out an empty manifest and empty hooks: that is an empty release; output that is no release at all fails the deploy in every mode, as any failed dry run does); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
 
 Hooks whose every event is a test event (`test`, `test-success`, `test-failure`) are not checked: they run only on
 `helm test`, which the operator never calls. Every other hook is.
@@ -275,12 +275,13 @@ workload's deploy status. Any mode text other than Audit or Enforce stops the op
 carry rule, object, image and namespace names only, never values or the manifest; a failed dry run drops helm's stdout
 for the same reason (it is the rendered release, Secrets included).
 
-**Same chart.** An unpinned deploy (empty `ChartVersion`) installs the version the dry run rendered, so a chart
-published between the two helm calls is not installed unchecked.
+**Same chart.** The real install uses the chart version the dry run rendered - for an unpinned deploy (empty
+`ChartVersion`) and a version range alike - so a chart published, or a repository index refreshed by a concurrent
+deploy, between the two helm calls is not installed unchecked.
 
 **Not covered (residual for piece E, admission and RBAC).** Pod privileges, hostPath, a `serviceAccountName` that
-names another service account of the shared namespace, and `lookup` results that change between the dry run and the
-install. A release already running is not torn down when a cluster flips to Enforce; its next helm run is checked.
+names another service account of the shared namespace, and a chart whose rendering is not deterministic between the
+dry run and the install: `lookup` results that change in between, or `rand*`, `now` or `uuidv4` reached through `tpl`. A release already running is not torn down when a cluster flips to Enforce; its next helm run is checked.
 Images under keys other than `image` in custom resources are not seen.
 
 Tests: `Reconcilers/WorkloadAllowListTests` (one per abuse case of the invariant), `Reconcilers/WorkloadReconcilerTests/WorkloadAllowListGateTests`

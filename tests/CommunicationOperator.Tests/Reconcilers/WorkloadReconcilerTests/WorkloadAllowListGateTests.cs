@@ -169,6 +169,26 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
             Arg.Any<CancellationToken>(), true);
     }
 
+    /// <summary>
+    /// Abuse case 11b (Kassandra, full review): a version range resolves against the local repository index, which a
+    /// concurrent deploy's <c>helm repo update</c> can move between the dry run and the install - the install uses
+    /// the rendered version instead.
+    /// </summary>
+    [Test]
+    public async Task VersionRange_InstallsTheRenderedVersion()
+    {
+        AllowList.Mode = WorkloadAllowListMode.Enforce;
+        RenderAs(AllowedManifest, chartVersion: "1.4.0");
+
+        await Reconciler.DeployAsync(Dto(chartVersion: "^1.0"), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), "^1.0", Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "1.4.0", DeploymentSiteNamespace,
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
+            Arg.Any<CancellationToken>(), true);
+    }
+
     /// <summary>Abuse case 13: a reconciliation re-dispatch (not yet deployed) is checked like a deploy.</summary>
     [Test]
     public async Task Enforce_ReconciliationRedispatch_IsCheckedLikeADeploy()

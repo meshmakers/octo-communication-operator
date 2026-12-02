@@ -389,9 +389,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
 
-                // Rule 3: an unpinned deploy ("newest in the repository") installs exactly the version the dry run
-                // rendered and the check saw, not whatever is newest a moment later.
-                if (string.IsNullOrWhiteSpace(chartVersion) && !string.IsNullOrWhiteSpace(rendered?.ChartVersion))
+                // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
+                // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
+                // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
+                if (!string.IsNullOrWhiteSpace(rendered?.ChartVersion))
                 {
                     chartVersion = rendered.ChartVersion;
                 }
@@ -524,6 +525,47 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     }
 
     /// <summary>
+    /// AB#10274 piece C: what the allow-list's mode does with <paramref name="violations"/>. Audit logs each one as a
+    /// warning and lets the deploy go on; any other mode refuses the deploy with a
+    /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
+    /// message carry rule, object, image and namespace names only - never values or the manifest.
+    /// </summary>
+    private void ApplyAllowList(IReadOnlyList<WorkloadAllowListViolation> violations,
+        WorkloadAllowListOptions allowList, WorkloadDeployedDto workload, string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        if (allowList.Mode == WorkloadAllowListMode.Audit)
+        {
+            foreach (var violation in violations)
+            {
+                _logger.LogWarning(
+                    "Workload allow-list (Audit): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') would be refused in Enforce - {Violation}",
+                    workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+                    violation.ToString());
+            }
+
+            return;
+        }
+
+        const int shown = 10;
+        var text = string.Join("; ", violations.Take(shown).Select(v => v.ToString()));
+        if (violations.Count > shown)
+        {
+            text += $"; and {violations.Count - shown} more";
+        }
+
+        var message = $"Workload allow-list (Enforce) refused the deploy of '{workload.WorkloadName}': {text}";
+        _logger.LogError(
+            "Workload allow-list (Enforce): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
+        throw new WorkloadAllowListException(message);
+    }
+
+    /// <summary>
     /// Replica count this deploy pins via <c>--set replicaCount=</c>, or <c>null</c> for "let the
     /// chart and the values layers decide" (AB#5350, generalising the AB#4917 hibernation pin).
     ///
@@ -625,47 +667,6 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// than pinning it.
     /// </para>
     /// </summary>
-    /// <summary>
-    /// AB#10274 piece C: what the allow-list's mode does with <paramref name="violations"/>. Audit logs each one as a
-    /// warning and lets the deploy go on; any other mode refuses the deploy with a
-    /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
-    /// message carry rule, object, image and namespace names only - never values or the manifest.
-    /// </summary>
-    private void ApplyAllowList(IReadOnlyList<WorkloadAllowListViolation> violations,
-        WorkloadAllowListOptions allowList, WorkloadDeployedDto workload, string release)
-    {
-        if (violations.Count == 0)
-        {
-            return;
-        }
-
-        if (allowList.Mode == WorkloadAllowListMode.Audit)
-        {
-            foreach (var violation in violations)
-            {
-                _logger.LogWarning(
-                    "Workload allow-list (Audit): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') would be refused in Enforce - {Violation}",
-                    workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
-                    violation.ToString());
-            }
-
-            return;
-        }
-
-        const int shown = 10;
-        var text = string.Join("; ", violations.Take(shown).Select(v => v.ToString()));
-        if (violations.Count > shown)
-        {
-            text += $"; and {violations.Count - shown} more";
-        }
-
-        var message = $"Workload allow-list (Enforce) refused the deploy of '{workload.WorkloadName}': {text}";
-        _logger.LogError(
-            "Workload allow-list (Enforce): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
-            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
-        throw new WorkloadAllowListException(message);
-    }
-
     private async Task<int?> ResolveReplicaCountPinAsync(WorkloadDeployedDto workload, string release, string ns,
         CancellationToken cancellationToken)
     {
