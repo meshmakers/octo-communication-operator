@@ -70,6 +70,82 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
         await ((IHostedService)Service).StopAsync(CancellationToken.None);
     }
 
+    // ---- AB#10273: the report carries the chart version helm actually installed ----------------------------------------
+
+    [Test]
+    public async Task ReconcilerSucceeds_ReportsTheInstalledChartVersion()
+    {
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        var setup = await StartConnectedAsync();
+        WorkloadReconciler.GetInstalledChartVersionAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
+            .Returns("0.1.261201005");
+
+        await Service.WorkloadDeployedAsync(Dto() with { ChartVersion = "" });
+
+        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
+            Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.InstalledChartVersion == "0.1.261201005"));
+
+        await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task ReconcilerThrows_ReportsNoInstalledChartVersion_AndDoesNotReadIt()
+    {
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        var setup = await StartConnectedAsync();
+        WorkloadReconciler.DeployAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("chart octo-mesh-demo-app matching 3.5.89 not found"));
+
+        await Service.WorkloadDeployedAsync(Dto());
+
+        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
+            Arg.Is<WorkloadDeploymentStatusDto>(s => !s.Success && s.InstalledChartVersion == null));
+        await WorkloadReconciler.DidNotReceive()
+            .GetInstalledChartVersionAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>());
+
+        await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InstalledChartVersionLookupThrows_StillReportsSuccess_WithoutVersion(bool canceled)
+    {
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        var setup = await StartConnectedAsync();
+        WorkloadReconciler.GetInstalledChartVersionAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(canceled
+                ? new OperationCanceledException("helm list timed out")
+                : new InvalidOperationException("helm list failed"));
+
+        await Service.WorkloadDeployedAsync(Dto());
+
+        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
+            Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.StatusMessage == null && s.InstalledChartVersion == null));
+
+        await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task InstalledChartVersionUnreadable_StillReportsSuccess()
+    {
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        var setup = await StartConnectedAsync();
+        WorkloadReconciler.GetInstalledChartVersionAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
+            .Returns((string?)null);
+
+        await Service.WorkloadDeployedAsync(Dto());
+
+        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
+            Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.InstalledChartVersion == null));
+
+        await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
     [Test]
     public async Task StatusReportThrows_DoesNotPropagate()
     {
