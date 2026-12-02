@@ -1,4 +1,5 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Communication.Operator.Common;
 using Meshmakers.Octo.Communication.Operator.Options;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
@@ -78,9 +79,11 @@ public static class WorkloadContextValuesBuilder
         }
 
         // AB#9563 — the asset repository of the cluster: with it the mesh adapter's DeployPipeline@1 deploys through the
-        // CK method Pipeline.Deploy-1 instead of the REST call. Same rule as the gateway below: empty or not an absolute
-        // http(s) URL projects nothing (the chart would refuse the render of every adapter on the cluster).
-        if (IsValidLlmGatewayUrl(options.AssetRepositoryServiceUri))
+        // CK method Pipeline.Deploy-1 instead of the REST call, sending its service-account token there. AB#10404: a value
+        // set outside the chart (env, kustomize, an older chart) is projected only when it holds the invariant of
+        // AssetRepositoryUriPolicy (https unless the host is cluster-internal); anything else projects nothing, the REST
+        // path stays and AssetRepositoryUriStartupCheck logs one WARN without the value.
+        if (IsValidAssetRepositoryUrl(options.AssetRepositoryServiceUri))
         {
             root["assetRepositoryServiceUri"] = options.AssetRepositoryServiceUri!.Trim();
         }
@@ -262,7 +265,14 @@ public static class WorkloadContextValuesBuilder
     }
 
     /// <summary>
-    ///     True for the URL form the mesh adapter and its chart accept (LLM gateway AB#8452, asset repository AB#9563): an
+    ///     True when the trimmed <paramref name="value" /> holds the asset repository invariant
+    ///     (<see cref="AssetRepositoryUriPolicy" />, AB#10404): https, or plain http only to a cluster-internal host.
+    /// </summary>
+    internal static bool IsValidAssetRepositoryUrl(string? value) =>
+        AssetRepositoryUriPolicy.Evaluate(value?.Trim()) == AssetRepositoryUriVerdict.Accepted;
+
+    /// <summary>
+    ///     True for the URL form the mesh adapter and its chart accept for the LLM gateway (AB#8452): an
     ///     absolute http or https URL with a host and no user info, query or fragment (surrounding blanks ignored). The scheme
     ///     must be written in lower case, because the chart checks the value with the case-sensitive regex
     ///     <c>^https?://</c> and fails the render of every adapter of the cluster otherwise (<see cref="Uri.Scheme" /> is

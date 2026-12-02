@@ -145,6 +145,9 @@ try
     // without any notification path. Registered as a hosted service BEFORE OperatorHubService so
     // that its StartAsync (which acquires the first token) completes before the hub connects -
     // hosted services are started sequentially.
+    // AB#10404 - one WARN at startup (without the value) when Operator:AssetRepositoryServiceUri breaks the
+    // https-unless-cluster-internal rule; such a value is not projected into the workloads.
+    builder.Services.AddHostedService<AssetRepositoryUriStartupCheck>();
     builder.Services.AddSingleton<IServiceClientAccessToken, ServiceClientAccessToken>();
     builder.Services
         .AddSingleton<IConfigureOptions<AuthenticatorOptions>, ConfigureOperatorAuthenticatorOptions>();
