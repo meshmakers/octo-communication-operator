@@ -77,6 +77,14 @@ public static class WorkloadContextValuesBuilder
             root["reportingServiceUri"] = options.ReportingServiceUri!;
         }
 
+        // AB#9563 — the asset repository of the cluster: with it the mesh adapter's DeployPipeline@1 deploys through the
+        // CK method Pipeline.Deploy-1 instead of the REST call. Same rule as the gateway below: empty or not an absolute
+        // http(s) URL projects nothing (the chart would refuse the render of every adapter on the cluster).
+        if (IsValidLlmGatewayUrl(options.AssetRepositoryServiceUri))
+        {
+            root["assetRepositoryServiceUri"] = options.AssetRepositoryServiceUri!.Trim();
+        }
+
         // AB#8452 — cluster default of the central-key LLM gateway. Context values are the lowest layer, so a
         // per-adapter ValueOverride (Path llmGatewayUrl) keeps winning; empty projects nothing (fail closed). A value
         // the adapter would refuse (not http(s), user info, query, fragment) is not projected either: set outside the
@@ -254,13 +262,23 @@ public static class WorkloadContextValuesBuilder
     }
 
     /// <summary>
-    ///     True for the LLM gateway URL form the mesh adapter accepts: an absolute http or https URL with a host and no
-    ///     user info, query or fragment (surrounding blanks ignored). Null, blank and anything else is false (AB#8452).
+    ///     True for the URL form the mesh adapter and its chart accept (LLM gateway AB#8452, asset repository AB#9563): an
+    ///     absolute http or https URL with a host and no user info, query or fragment (surrounding blanks ignored). The scheme
+    ///     must be written in lower case, because the chart checks the value with the case-sensitive regex
+    ///     <c>^https?://</c> and fails the render of every adapter of the cluster otherwise (<see cref="Uri.Scheme" /> is
+    ///     normalized and would let <c>HTTPS://</c> through). Null, blank and anything else is false.
     /// </summary>
     internal static bool IsValidLlmGatewayUrl(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) ||
-            !Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri))
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (!(trimmed.StartsWith("http://", StringComparison.Ordinal) ||
+              trimmed.StartsWith("https://", StringComparison.Ordinal)) ||
+            !Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
         {
             return false;
         }
