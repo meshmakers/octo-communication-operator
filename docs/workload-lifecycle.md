@@ -25,7 +25,10 @@ the actual reason:
    errors and resources that exist but belong to another release in &lt;2s instead of letting the real install burn the
    full rollback-on-failure timeout. Throws `HelmException` with operation tag
    `upgrade --install --dry-run=server {release}` on failure; the real
-   install is then skipped entirely.
+   install is then skipped entirely. It runs with `-o json`: the rendered
+   manifest and hooks it returns are what the workload allow-list checks
+   before the real install (AB#10274 piece C, see
+   [reconcilers.md](reconcilers.md#workload-allow-list-the-operators-second-gate)).
 
 2. **Post-failure diagnostics** (`Diagnostics/IWorkloadDiagnosticsCollector`).
    When the real install throws `HelmException`, the reconciler calls

@@ -38,3 +38,22 @@ Key options:
 | `ClusterSecrets.MongodbUserPassword` / `MongodbAdminPassword` / `StreamDataPassword` | Data-store credentials the operator injects as secret-flagged value overrides when the workload's `ReceivesClusterSecrets` opt-in is true. The RabbitMQ password is NOT here — it stays on `BrokerPassword` and is injected unconditionally because every adapter needs the broker. Each field is optional — unset values are skipped. Operator chart wires these from a per-release Kubernetes Secret. The SECRET attribute key ring (`SecretEncryptionKeys`, `SecretEncryptionActiveKeyId`, `SecretEncryptionLegacyV1Key`) uses the same gate. An adapter pool never receives any of them. |
 | `Authentication.IssuerUri` / `ClientId` / `ClientSecret` / `TenantId` | Client-credentials configuration for the operator's **own** `/operatorHub` token. All optional — without a `ClientId` the operator connects anonymously exactly as before. `TenantId` should name the installation's system tenant; see [Operator Hub Authentication](operator-hub.md#operator-hub-authentication). |
 | `RootCaCertificate` | PEM-encoded root CA (chain) the operator's own pod was given via the chart's `secrets.rootCa` value, forwarded here as a `secretKeyRef`-backed env var (`OPERATOR__ROOTCACERTIFICATE`). When set, injected into every workload's Helm values as `secrets.rootCa` — unconditionally, like `BrokerPassword`, and **not** secret-flagged (plain string; the workload chart's own `secrets.rootCa` template requires a literal to `b64enc`). |
+
+## Workload allow-list
+
+`WorkloadAllowListOptions` is bound from the section `WorkloadAllowList`, the **same section and variables as the
+communication controller's** (pieces B and D), so one list per cluster drives both gates. The variables are
+`OCTO_WORKLOADALLOWLIST__*`; the operator host adds `OCTO_`-prefixed environment variables with the prefix stripped
+(Program.cs). The chart reads them from `services.communication.workloadAllowList`, the same value path as the
+octo-mesh chart, so one values file per cluster goes into both releases. What the operator checks: see
+[reconcilers.md](reconcilers.md#workload-allow-list-the-operators-second-gate).
+
+| Option | Purpose |
+|--------|---------|
+| `Mode` | `Audit` (default, also when unset): nothing is refused, each violation is logged as a warning. `Enforce`: the deploy is refused before `helm upgrade`, the status names the rule. Any other text stops the operator at start. |
+| `HelmRepositories` | Helm repository URLs a workload chart may come from, compared after normalisation. |
+| `ImageRegistries` | Registries or registry/namespace prefixes every rendered image must lie under (`docker.io/meshmakers`, `docker.mm.cloud`). An entry must start with a registry host. |
+| `ClusterScopedCharts` | `[{RepositoryUrl, ChartName}]`: the charts whose manifest may contain cluster-scoped objects. Empty: none may. |
+| `ClusterSecretCharts` | The controller's list; accepted and ignored here. |
+
+With `Enforce`, an empty list refuses everything of its kind.

@@ -73,6 +73,10 @@ try
     logger.Debug("init main");
 
     var builder = WebApplication.CreateBuilder(args);
+    // AB#10274 piece C: OCTO_-prefixed variables (OCTO_WORKLOADALLOWLIST__*, the same names the communication
+    // controller reads) reach the host configuration with the prefix stripped, as they already do for the
+    // bootstrap configuration above.
+    builder.Configuration.AddEnvironmentVariables(prefix: "OCTO_");
 
 #if DEBUG || DEBUGL
     builder.WebHost.ConfigureKestrel(serverOptions =>
@@ -108,6 +112,8 @@ try
         .AddControllers();
 
     builder.Services.Configure<OperatorOptions>(builder.Configuration.GetSection("Operator"));
+    // AB#10274 piece C: the operator's own copy of the cluster's workload allow-list; an invalid mode stops the start.
+    builder.Services.AddWorkloadAllowList(builder.Configuration);
     builder.Services.AddSingleton<IDeploymentSiteService, DeploymentSiteService>();
     // AB#6898: watch falls back to classic list+watch when the API server refuses the consistent watch start.
     builder.Services.AddSingleton<WatchModeState>();

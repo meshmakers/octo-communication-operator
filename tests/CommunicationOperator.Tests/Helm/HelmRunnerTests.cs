@@ -18,7 +18,12 @@ internal class HelmRunnerTests
         // Default: success.
         _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
             .Returns(new HelmProcessResult(0, string.Empty, string.Empty));
+        // A dry run prints the release as JSON (-o json, AB#10274).
+        _invoker.InvokeAsync(Arg.Is<IReadOnlyList<string>>(a => a.Contains("--dry-run=server")), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(0, MinimalReleaseJson, string.Empty));
     }
+
+    private const string MinimalReleaseJson = """{"name":"rel","manifest":"","hooks":[]}""";
 
     /// <summary>AB#6471: the desired-state stamp travels as <c>--description</c> on the real install only.</summary>
     [Test]
@@ -258,6 +263,7 @@ internal class HelmRunnerTests
                     "--version", "1.2.3",
                     "--namespace", "octo",
                     "--dry-run=server",
+                    "-o", "json",
                     "-f", "/tmp/values-a.yaml",
                 })),
             Arg.Any<CancellationToken>());
@@ -275,6 +281,64 @@ internal class HelmRunnerTests
 
         await Assert.That(ex!.Operation).Contains("--dry-run=server");
         await Assert.That(ex!.StdErr).Contains("admission webhook denied");
+    }
+
+    /// <summary>AB#10274: the dry run's JSON carries what the allow-list checks - chart version, manifest, hooks.</summary>
+    [Test]
+    public async Task UpgradeInstallDryRunAsync_ReturnsTheRenderedRelease()
+    {
+        const string json = """
+            {"name":"rel","chart":{"metadata":{"name":"app","version":"2.4.0"}},
+             "manifest":"---\napiVersion: v1\nkind: Service\n",
+             "hooks":[{"name":"h","kind":"Job","path":"app/templates/hook.yaml","manifest":"kind: Job\n","events":["pre-install","post-upgrade"]},
+                      {"name":"t","kind":"Pod","path":"app/templates/tests/t.yaml","manifest":"kind: Pod\n","events":["test"]}]}
+            """;
+        _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(0, json, string.Empty));
+
+        var rendered = await _runner.UpgradeInstallDryRunAsync("rel", "repo/app", "", "octo", [],
+            new Dictionary<string, string>(), CancellationToken.None);
+
+        await Assert.That(rendered.ChartVersion).IsEqualTo("2.4.0");
+        await Assert.That(rendered.Manifest).Contains("kind: Service");
+        await Assert.That(rendered.Hooks.Count).IsEqualTo(2);
+        await Assert.That(rendered.Hooks[0].Path).IsEqualTo("app/templates/hook.yaml");
+        await Assert.That(rendered.Hooks[0].IsTestOnly).IsFalse();
+        await Assert.That(rendered.Hooks[1].IsTestOnly).IsTrue();
+    }
+
+    /// <summary>AB#10274: output that is no release fails the deploy instead of passing an empty manifest.</summary>
+    [Test]
+    [Arguments("")]
+    [Arguments("Release \"rel\" has been upgraded. Happy Helming!")]
+    [Arguments("[]")]
+    [Arguments("{\"name\":\"rel\"}")]
+    [Arguments("{\"manifest\":\"\",\"hooks\":[\"not an object\"]}")]
+    public async Task UpgradeInstallDryRunAsync_OutputThatIsNoRelease_Throws(string stdout)
+    {
+        _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(0, stdout, string.Empty));
+
+        var ex = await Assert.That(async () => await _runner.UpgradeInstallDryRunAsync("r", "c", "1", "n",
+                Array.Empty<string>(), new Dictionary<string, string>(), CancellationToken.None))
+            .Throws<HelmException>();
+
+        await Assert.That(ex!.StdErr).Contains("no readable release");
+    }
+
+    /// <summary>AB#10274: a failed dry run never carries its stdout (the rendered release, Secrets included).</summary>
+    [Test]
+    public async Task UpgradeInstallDryRunAsync_Failure_DropsStdOut()
+    {
+        _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(1, "{\"manifest\":\"kind: Secret\\ndata: {password: c2VjcmV0}\"}", "Error: boom"));
+
+        var ex = await Assert.That(async () => await _runner.UpgradeInstallDryRunAsync("r", "c", "1", "n",
+                Array.Empty<string>(), new Dictionary<string, string>(), CancellationToken.None))
+            .Throws<HelmException>();
+
+        await Assert.That(ex!.StdOut).IsEmpty();
+        await Assert.That(ex.Message).DoesNotContain("c2VjcmV0");
     }
 
     [Test]

@@ -191,4 +191,43 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
             return null;
         }
     }
+
+    public async Task<bool?> IsNamespacedKindAsync(string apiVersion, string kind,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiVersion) || string.IsNullOrWhiteSpace(kind))
+        {
+            return null;
+        }
+
+        try
+        {
+            V1APIResourceList resources;
+            var slash = apiVersion.IndexOf('/');
+            if (slash < 0)
+            {
+                // The core group has no group name; its only version is v1.
+                if (!string.Equals(apiVersion, "v1", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                resources = await _kubernetesClient.CoreV1.GetAPIResourcesAsync(cancellationToken);
+            }
+            else
+            {
+                resources = await _kubernetesClient.CustomObjects.GetAPIResourcesAsync(apiVersion[..slash],
+                    apiVersion[(slash + 1)..], cancellationToken);
+            }
+
+            // Subresources (pods/log) carry the parent's kind; only the resource itself says the scope.
+            var resource = resources?.Resources?.FirstOrDefault(r =>
+                string.Equals(r.Kind, kind, StringComparison.Ordinal) && r.Name != null && !r.Name.Contains('/'));
+            return resource?.Namespaced;
+        }
+        catch (HttpOperationException)
+        {
+            return null;
+        }
+    }
 }

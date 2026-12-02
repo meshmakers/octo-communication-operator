@@ -50,8 +50,14 @@ public interface IHelmRunner
     /// because no pods are created — those are covered by the
     /// post-failure diagnostic collector path in
     /// <see cref="Diagnostics.IWorkloadDiagnosticsCollector"/>.
+    /// <para>
+    /// Runs with <c>-o json</c> and returns what helm would apply — the chart version, the manifest and the hooks —
+    /// for the operator's allow-list check of the rendered manifest (AB#10274 piece C). The output is parsed, never
+    /// logged: a rendered Secret is part of it.
+    /// </para>
     /// </summary>
-    Task UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
+    /// <exception cref="HelmException">helm failed, or its output is not a release.</exception>
+    Task<HelmRenderedRelease> UpgradeInstallDryRunAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues,
         CancellationToken cancellationToken);
 

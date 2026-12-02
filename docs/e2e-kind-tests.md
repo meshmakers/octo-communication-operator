@@ -51,8 +51,9 @@ the shape the scale path selects on.
 
 ## Suites that run helm
 
-Two suites run the real helm binary: `ScaledWorkloadRedeployKindE2ETests` (this section) and
-`ControllerRestartRedispatchKindE2ETests` (see [reconcilers.md](reconcilers.md), idempotent dispatch).
+Three suites run the real helm binary: `ScaledWorkloadRedeployKindE2ETests` (this section),
+`ControllerRestartRedispatchKindE2ETests` (see [reconcilers.md](reconcilers.md), idempotent dispatch) and
+`WorkloadAllowListKindE2ETests` (below).
 `tests/CommunicationOperator.Tests/E2E/ScaledWorkloadRedeployKindE2ETests` needs it because of the defect itself: a server-side-apply field-ownership conflict exists only where there is
 an apply, so a substituted helm cannot produce one. Two tests —
 `ScaledWorkload_Redeploys_AndStaysAtItsScaledSize` (install → `ScaleAsync` → **reproduce** the
@@ -81,3 +82,19 @@ What `ScaledWorkloadRedeployKindE2ETests` needs and does:
 `ControllerRestartRedispatchKindE2ETests` differs: it skips only without `OCTO_OPERATOR_E2E_KUBECONTEXT`
 (`ControllerRestartRedispatchKindE2ETests.cs:60-65`, not on the helm version) and uses the namespace
 `octo-redispatch-e2e`.
+
+## Workload allow-list against real helm output
+
+`tests/CommunicationOperator.Tests/E2E/WorkloadAllowListKindE2ETests` (AB#10274 piece C) runs the reconciler in mode
+Enforce with the real helm 4 binary and real API discovery. Its chart composes the image from its own values, which
+the controller's check of the values cannot see, and can render a ConfigMap into `kube-system` and a ClusterRole. An
+allowed image deploys; a composed foreign image, a foreign namespace and a cluster-scoped object are each refused with
+their rule, and leave no release and no workload Secret behind (the dry run only renders; nothing is created).
+
+```bash
+OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
+  dotnet test --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj \
+  -c DebugL -- --treenode-filter "/*/*/WorkloadAllowListKindE2ETests/*"
+```
+
+Everything lives in `octo-allowlist-e2e`. Without the variable the tests report as skipped.

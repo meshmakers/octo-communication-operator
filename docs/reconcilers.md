@@ -14,7 +14,7 @@ The operator's primary resource is `V1DeploymentSiteEntity` (group `octo-mesh.me
 1. A `DeploymentSite` CR is created (manually, or via `OperatorHubService` when `AutoManageDeploymentSites=true`).
 2. `DeploymentSiteService` registers the deployment site with the Communication Controller over the `/operatorHub` SignalR client (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`).
 3. The Controller fans out a `WorkloadDeployedAsync` event on `/operatorHub` for each Adapter and Application managed by the deployment site.
-4. `WorkloadReconciler` materializes any secret-flagged values into an operator-owned `Secret`, registers the chart repository and runs `helm upgrade --install` per workload (see [Helm Workload Reconciliation](#helm-workload-reconciliation) below).
+4. `WorkloadReconciler` checks the workload against the workload allow-list, registers the chart repository, renders the release with a server-side dry run, checks the rendered manifest, materializes any secret-flagged values into an operator-owned `Secret` and runs `helm upgrade --install` per workload (see [Helm Workload Reconciliation](#helm-workload-reconciliation) and [Workload Allow-List](#workload-allow-list-the-operators-second-gate) below).
 5. On deployment-site deletion, the operator receives matching `WorkloadUndeployedAsync` events and runs `helm uninstall` for every release.
 
 There is no longer a raw-K8s `AdapterReconciler` path; Adapters and Applications are deployed exclusively via Helm releases.
@@ -71,8 +71,9 @@ the `WorkloadReconciler` over the `helm` CLI.
   Kubernetes Secret. Non-secret entries become literal values. Nested
   dotted paths (e.g. `oauth.clientSecret`) become nested maps.
 - `Reconcilers/WorkloadReconciler` — the orchestrator:
-  1. `ReconcileSecretAsync` materializes / refreshes / removes the
-     operator-owned K8s Secret for the workload's secret values.
+  1. Checks the Helm repository URL against the workload allow-list
+     (AB#10274 piece C, see below) before anything else of the workload
+     reaches the cluster.
   2. `EnsureRepoAsync` registers the chart repository (alias derived
      stably from the URL via a short SHA-1 hash, so repeated calls are
      idempotent across operator pods).
@@ -83,8 +84,15 @@ the `WorkloadReconciler` over the `helm` CLI.
         entity)
      - `values-overrides.yaml` (structured per-value overrides from the
         Studio form; highest)
-  4. `helm upgrade --install {release} {alias}/{chartName}`.
-  5. Cleans up the temp directory.
+  4. `helm upgrade --install --dry-run=server -o json`, then the allow-list
+     check of the rendered manifest and hooks (see below); an unpinned
+     deploy is pinned to the chart version the dry run rendered.
+  5. `ReconcileSecretAsync` materializes / refreshes / removes the
+     operator-owned K8s Secret for the workload's secret values - only
+     after the check, so a refused deploy writes nothing. The values files
+     only name the Secret, and the dry run does not need it to exist.
+  6. `helm upgrade --install {release} {alias}/{chartName}`.
+  7. Cleans up the temp directory.
 
   Release names: `{tenantId}-{workloadRtId}` (`WorkloadReconciler.ReleaseName`), DNS-sanitised and
   truncated to Helm's 53-char limit. The runtime id, not the display name, so renaming a workload in the
@@ -237,3 +245,44 @@ a production cluster, 2026-08-26). Before the pre-flight, `WorkloadReconciler.De
 Tests: `Reconcilers/WorkloadReconcilerTests/StaleHelmLockTests` (stale lock cleared before the
 dry-run, fresh pending lock untouched, healthy release never inspected, history failure never
 blocks the deploy) and the history/parse cases in `Helm/HelmRunnerTests`.
+
+## Workload Allow-List: the Operator's Second Gate
+
+AB#10274 piece C. The communication controller checks the values a tenant sets (pieces B and D, controller
+`WorkloadAllowList`). A chart can still compose an image the values do not name (`{{ .Values.reg }}/{{ .Values.repo }}`,
+a sub-chart default, a hook), render an object into another namespace, or render a cluster-scoped object. The operator
+therefore checks exactly what helm applies, on its side of the wire, with its own copy of the same list
+(`WorkloadAllowListOptions`, section `WorkloadAllowList`, see [configuration.md](configuration.md#workload-allow-list)).
+
+**Invariant.** Every `helm upgrade --install` of a workload (deploy, reconciliation, pending re-dispatch) is preceded
+by these checks, in `Reconcilers/WorkloadAllowList.cs`:
+
+| Rule | What is checked | When |
+|---|---|---|
+| `WorkloadAllowList:HelmRepositories` | The workload's repository URL, normalised like the controller (scheme and host lower case, default port and trailing slash dropped; user info, query or fragment never match). | Before the secret, `helm repo add` and every helm run. |
+| `WorkloadAllowList:ImageRegistries` | Every value of a key `image` in every object of the manifest and of every hook (containers, initContainers, ephemeralContainers, CronJob and Job templates, custom resources), and image volumes (`image.reference`). By Docker's reference rules: no registry means `docker.io`, one segment means `docker.io/library/…`, a first segment with a dot, a port, `localhost` or an upper-case letter is the registry; matching on segment boundaries. A reference that is no valid reference is refused. ConfigMaps and Secrets carry no pod specs and are skipped. | After the dry run, before the real install. |
+| `WorkloadAllowList:TargetNamespace` | No `metadata.namespace` other than the workload's namespace. | Same. |
+| `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. | Same. |
+| `WorkloadAllowList:RenderedManifest` | The dry run printed a release; every document is a Kubernetes object with apiVersion and kind; no YAML merge key, explicit tag (other than `!!str`) or non-text key, which the Kubernetes decoder could read differently than this check; within size limits. Items of a `List` are checked as objects of their own. | Same. |
+
+Hooks whose every event is a test event (`test`, `test-success`, `test-failure`) are not checked: they run only on
+`helm test`, which the operator never calls. Every other hook is.
+
+**Modes.** `Audit` (the default, also when the mode is unset) changes no deploy and logs each violation as
+`Workload allow-list (Audit): workload '…' (rtId …, tenant '…', release '…') would be refused in Enforce - <rule>: <detail>`.
+`Enforce` throws `WorkloadAllowListException`; its message names every rule (at most ten, then a count) and becomes the
+workload's deploy status. Any mode text other than Audit or Enforce stops the operator at start. Logs and messages
+carry rule, object, image and namespace names only, never values or the manifest; a failed dry run drops helm's stdout
+for the same reason (it is the rendered release, Secrets included).
+
+**Same chart.** An unpinned deploy (empty `ChartVersion`) installs the version the dry run rendered, so a chart
+published between the two helm calls is not installed unchecked.
+
+**Not covered (residual for piece E, admission and RBAC).** Pod privileges, hostPath, a `serviceAccountName` that
+names another service account of the shared namespace, and `lookup` results that change between the dry run and the
+install. A release already running is not torn down when a cluster flips to Enforce; its next helm run is checked.
+Images under keys other than `image` in custom resources are not seen.
+
+Tests: `Reconcilers/WorkloadAllowListTests` (one per abuse case of the invariant), `Reconcilers/WorkloadReconcilerTests/WorkloadAllowListGateTests`
+(where the gate sits, Audit and Enforce), `Options/WorkloadAllowListOptionsBindingTests`, the dry-run cases in
+`Helm/HelmRunnerTests`, and the opt-in kind suite `E2E/WorkloadAllowListKindE2ETests` (see [e2e-kind-tests.md](e2e-kind-tests.md)).

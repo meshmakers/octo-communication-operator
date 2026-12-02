@@ -3,6 +3,7 @@ using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 using Meshmakers.Octo.Communication.Operator.Services;
+using Meshmakers.Octo.Communication.Operator.Tests.Common;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -24,6 +25,9 @@ internal abstract class WorkloadReconcilerTestsBase
     protected readonly IOperatorHubInvoker Hub;
     protected readonly IServiceProvider ServiceProvider;
     protected readonly OperatorOptions Options;
+
+    /// <summary>The operator's workload allow-list (AB#10274 piece C); Audit with empty lists unless a test sets it.</summary>
+    protected readonly WorkloadAllowListOptions AllowList = new();
     protected readonly WorkloadReconciler Reconciler;
 
     protected WorkloadReconcilerTestsBase()
@@ -57,6 +61,7 @@ internal abstract class WorkloadReconcilerTestsBase
             Diagnostics,
             ServiceProvider,
             Microsoft.Extensions.Options.Options.Create(Options),
+            new StaticOptionsMonitor<WorkloadAllowListOptions>(AllowList),
             NullLogger<WorkloadReconciler>.Instance);
     }
 }
