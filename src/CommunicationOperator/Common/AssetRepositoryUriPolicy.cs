@@ -31,9 +31,13 @@ public enum AssetRepositoryUriVerdict
 ///             user info, a backslash, a blank, an empty host and an IPv6 literal fail; no query or fragment;
 ///         </item>
 ///         <item>
-///             <c>http</c> only to a cluster-internal host: <c>&lt;label&gt;(.&lt;label&gt;)*.svc</c>,
-///             <c>&lt;label&gt;(.&lt;label&gt;)*.svc.cluster.local</c> or a bare service name, lower-case DNS labels, the
-///             first one starting with a letter (so integer or hex IPv4 literals such as <c>3405803783</c> fail).
+///             <c>http</c> only to a cluster-internal host of the form
+///             <c>&lt;service&gt;.&lt;namespace&gt;(.&lt;label&gt;)*.svc.cluster.local</c>, lower-case DNS labels, the first one
+///             starting with a letter (so integer or hex IPv4 literals such as <c>3405803783</c> fail). A bare service name
+///             and a short <c>*.svc</c> name are refused since AB#10420: they go through the DNS search domains and can
+///             resolve off-cluster. Residual risks the URL cannot show: an ExternalName Service under that name, and the
+///             search-domain lookup of a Service that does not exist (<c>ndots:5</c>); a cluster domain other than
+///             <c>cluster.local</c> needs https.
 ///         </item>
 ///     </list>
 ///     The regular expressions are matched case-sensitively and anchored with <c>\A</c>/<c>\z</c> (<c>$</c> would accept a
@@ -47,13 +51,13 @@ public static partial class AssetRepositoryUriPolicy
 
     /// <summary>Reason text for <see cref="AssetRepositoryUriVerdict.PlainHttpToPublicHost" />; never contains the value.</summary>
     public const string PlainHttpReason =
-        "it must use https unless the host is cluster-internal (*.svc, *.svc.cluster.local or a bare service name), because the adapters send their service-account token there";
+        "it must use https unless the host is cluster-internal (<service>.<namespace>.svc.cluster.local), because the adapters send their service-account token there";
 
     [GeneratedRegex(@"\Ahttps?://[A-Za-z0-9]([-A-Za-z0-9.]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[^\s?#]*)?\z",
         RegexOptions.CultureInvariant)]
     private static partial Regex WellFormedUrl();
 
-    [GeneratedRegex(@"\A[a-z]([-a-z0-9]*[a-z0-9])?((\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\.svc(\.cluster\.local)?)?\z",
+    [GeneratedRegex(@"\A[a-z]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+\.svc\.cluster\.local\z",
         RegexOptions.CultureInvariant)]
     private static partial Regex ClusterInternalHost();
 

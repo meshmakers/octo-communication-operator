@@ -35,3 +35,18 @@ public sealed class AssetRepositoryUriStartupCheck(
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
+
+/// <summary>
+///     The registration of <see cref="AssetRepositoryUriStartupCheck" />. Program.cs calls it; the tests resolve the hosted
+///     services it registers, and a source guard fails when Program.cs stops calling it (AB#10420): without the check a
+///     refused value is silently not projected and nobody sees why.
+/// </summary>
+public static class AssetRepositoryUriStartupCheckRegistration
+{
+    /// <summary>Registers <see cref="AssetRepositoryUriStartupCheck" /> as a hosted service.</summary>
+    public static IServiceCollection AddAssetRepositoryUriStartupCheck(this IServiceCollection services)
+    {
+        services.AddHostedService<AssetRepositoryUriStartupCheck>();
+        return services;
+    }
+}

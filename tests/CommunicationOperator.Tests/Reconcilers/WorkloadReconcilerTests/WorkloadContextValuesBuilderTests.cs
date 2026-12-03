@@ -357,6 +357,9 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments(" http://public.example.com/ ")]
     [Arguments("http://a.svc.example.com/")]
     [Arguments(@"https://assets.example.com\evil/")]
+    // AB#10420: a bare service name and a short *.svc name over plain http are no longer projected.
+    [Arguments("http://octo-mesh-asset-rep-services.octo.svc/")]
+    [Arguments("http://asset-repo:8080/")]
     public async Task Build_AssetRepositoryServiceUriUnsetOrInvalid_EmitsNoKey(string? value)
     {
         // Unset keeps the REST call of DeployPipeline@1; an invalid value is not projected (the chart would fail the
@@ -374,8 +377,7 @@ internal class WorkloadContextValuesBuilderTests
 
     [Test]
     [Arguments("http://octo-mesh-asset-rep-services.octo.svc.cluster.local/")]
-    [Arguments("http://octo-mesh-asset-rep-services.octo.svc/")]
-    [Arguments("http://asset-repo:8080/")]
+    [Arguments("http://asset-repo.octo.svc.cluster.local:8080/")]
     [Arguments("https://assets.example.com:8443/base/")]
     public async Task Build_AssetRepositoryServiceUriClusterInternalOrHttps_IsProjected(string value)
     {
