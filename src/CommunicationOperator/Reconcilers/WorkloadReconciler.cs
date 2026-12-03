@@ -405,6 +405,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
 
+                // AB#10093: the --set of the lower bound proves nothing by itself - a chart version that does not read
+                // dataPermissions.minimumWriteMode (any octo-mesh-adapter chart before AB#10093, which a workload can
+                // pin) drops it without an error. What the dry run rendered must run at least the bound.
+                if (minimumWriteMode is not null)
+                {
+                    ApplyWriteModeBound(WorkloadWriteModeBound.Violations(rendered, minimumWriteMode), minimumWriteMode,
+                        workload, release);
+                }
+
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
                 // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
@@ -546,6 +555,28 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
     /// message carry rule, object, image and namespace names only - never values or the manifest.
     /// </summary>
+    /// <summary>
+    /// AB#10093: refuses the deploy - before any secret or the real install - when the rendered release does not run the
+    /// cluster's lower bound of the default writer mode (<see cref="WorkloadWriteModeBound"/>). Always enforced: the bound
+    /// is the cluster's own decision, and only an <c>Enforce</c> bound refuses a chart that renders no mode at all.
+    /// </summary>
+    private void ApplyWriteModeBound(IReadOnlyList<string> violations, string bound, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var text = string.Join("; ", violations.Take(10));
+        _logger.LogError(
+            "Default writer mode: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
+        throw new WorkloadWriteModeBoundException(
+            $"Default writer mode (AB#10093) refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
+            "version that reads dataPermissions.minimumWriteMode, or raise the workload's own mode.");
+    }
+
     private void ApplyAllowList(IReadOnlyList<WorkloadAllowListViolation> violations,
         WorkloadAllowListOptions allowList, WorkloadDeployedDto workload, string release)
     {

@@ -245,6 +245,16 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         await Assert.That(other).IsNotEqualTo(plain);
     }
 
+    /// <summary>The fingerprint as it was before AB#10093: request JSON and context file, no --set part.</summary>
+    private static string UnboundFingerprint(WorkloadDeployedDto workload)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(workload with { IsReconciliation = false });
+        var context = WorkloadContextValuesBuilder.Build(new OperatorOptions(), workload) ?? string.Empty;
+        var hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(json + "\n--context--\n" + context));
+        return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
+    }
+
     [Test]
     public async Task Fingerprint_OfAMeshAdapter_ChangesWithTheWriteModeLowerBound()
     {
@@ -258,6 +268,18 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
 
         await Assert.That(enforce).IsNotEqualTo(unset);
         await Assert.That(otherChartInvalid).IsEqualTo(otherChartUnset);
+
+        // The case of an operator upgrade with the cluster mode unset: the context file is the same for both, only the
+        // AuditOnly bound of the mesh adapter differs - it alone must change the hash.
+        var sameInputOtherChart = WorkloadReconciler.DesiredStateFingerprint(adapter with { ChartName = "voest-app" },
+            new OperatorOptions());
+        var contextOfAdapter = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter);
+        var contextOfOther = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter with { ChartName = "voest-app" });
+        await Assert.That(contextOfAdapter).IsEqualTo(contextOfOther);
+        await Assert.That(WorkloadContextValuesBuilder.MinimumWriteMode(new OperatorOptions(), adapter.ChartName))
+            .IsEqualTo("AuditOnly");
+        await Assert.That(unset).IsNotEqualTo(UnboundFingerprint(adapter));
+        await Assert.That(sameInputOtherChart).IsEqualTo(UnboundFingerprint(adapter with { ChartName = "voest-app" }));
     }
 
     [Test]

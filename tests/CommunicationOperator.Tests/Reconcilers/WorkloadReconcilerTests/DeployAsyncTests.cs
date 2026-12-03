@@ -395,6 +395,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         // The workload tries both of its own layers (ValuesYaml and a ValueOverride), also on the bound's own path;
         // the bound travels with --set, which helm applies after every -f file, so the workload cannot reach it.
         Options.DefaultWriteMode = clusterMode;
+        RenderAdapterWithMode(clusterMode);
         var dto = BaseDto(new[]
         {
             new ValueOverrideDto { Path = "dataPermissions.defaultWriteMode", Value = workloadMode },
@@ -418,6 +419,72 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == clusterMode),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    private void RenderAdapterWithMode(string? mode) =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                (mode is null
+                    ? string.Empty
+                    : $"          env:\n            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"{mode}\"\n"),
+                []));
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("AuditOnly")]
+    [Arguments("Off")]
+    public async Task DeployAsync_EnforceCluster_RenderedAdapterBelowTheBound_IsRefusedBeforeSecretAndInstall(
+        string? renderedMode)
+    {
+        // Kassandra round 1, finding 1: the workload pins a chart version that does not read the bound (renders no mode
+        // or its own lower one). The --set alone would be dropped without an error; the rendered release is refused.
+        Options.DefaultWriteMode = "Enforce";
+        RenderAdapterWithMode(renderedMode);
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "secrets.x", Value = "s", IsSecret = true },
+        }) with { ChartName = "octo-mesh-adapter" };
+
+        var ex = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(ex!.Message).Contains("Enforce");
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_EnforceCluster_RenderedAdapterAtTheBound_Installs()
+    {
+        Options.DefaultWriteMode = "Enforce";
+        RenderAdapterWithMode("Enforce");
+        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_OtherChart_IsNotJudgedByTheWriteModeBound()
+    {
+        Options.DefaultWriteMode = "Enforce";
+        RenderAdapterWithMode(null);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
             Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 

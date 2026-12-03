@@ -1,0 +1,188 @@
+using Meshmakers.Octo.Communication.Operator.Helm;
+using YamlDotNet.RepresentationModel;
+
+namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
+
+/// <summary>
+///     AB#10093: proves on the rendered release that the lower bound of the default writer mode took effect. The operator
+///     passes the bound with <c>--set</c>, but a chart version that does not read <c>dataPermissions.minimumWriteMode</c>
+///     (any octo-mesh-adapter chart released before AB#10093, which a workload can pin) drops the key without an error.
+///     So, after the dry run and before the install, every container of the release's workload objects must run the
+///     engine with a mode at least as high as the bound:
+///     <list type="bullet">
+///         <item>bound <c>Off</c>: nothing to prove;</item>
+///         <item>
+///             bound <c>AuditOnly</c>: a container without the variable runs the engine default <c>AuditOnly</c> and
+///             passes, unless it also reads <c>envFrom</c> (which could set it lower); an explicit <c>Off</c>, a
+///             <c>valueFrom</c> or an unknown value is refused;
+///         </item>
+///         <item>bound <c>Enforce</c>: every container must carry the literal value <c>Enforce</c>.</item>
+///     </list>
+///     Init containers run no engine and are not judged. A refused release is never installed.
+/// </summary>
+public static class WorkloadWriteModeBound
+{
+    /// <summary>The variable the engine reads its mode from (octo-construction-kit-engine DataPermissions:DefaultWriters:Mode).</summary>
+    public const string EnvironmentVariable = "OCTO_DATAPERMISSIONS__DEFAULTWRITERS__MODE";
+
+    private static readonly HashSet<string> PodTemplateKinds = new(StringComparer.Ordinal)
+    {
+        "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"
+    };
+
+    /// <summary>Rank of a mode name (Off &lt; AuditOnly &lt; Enforce), -1 for anything else.</summary>
+    public static int Rank(string? mode) => mode switch
+    {
+        "Off" => 0,
+        "AuditOnly" => 1,
+        "Enforce" => 2,
+        _ => -1
+    };
+
+    /// <summary>
+    ///     The reasons the rendered release does not run at least <paramref name="bound" />; empty when it does.
+    /// </summary>
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound)
+    {
+        var boundRank = Rank(bound);
+        if (boundRank <= 0)
+        {
+            return [];
+        }
+
+        var violations = new List<string>();
+        if (rendered == null)
+        {
+            // Without a manifest only the engine default AuditOnly can be assumed - enough for an AuditOnly bound.
+            if (boundRank >= Rank("Enforce"))
+            {
+                violations.Add("helm returned no rendered release, so the lower bound Enforce cannot be proven");
+            }
+
+            return violations;
+        }
+
+        var containers = 0;
+        foreach (var (kind, name, podSpec) in PodSpecs(rendered.Manifest, violations))
+        {
+            if (Child(podSpec, "containers") is not YamlSequenceNode list)
+            {
+                continue;
+            }
+
+            foreach (var container in list.Children.OfType<YamlMappingNode>())
+            {
+                containers++;
+                var containerName = Scalar(container, "name") ?? "?";
+                var where = $"{kind} '{name}', container '{containerName}'";
+                var verdict = Judge(container, boundRank);
+                if (verdict != null)
+                {
+                    violations.Add($"{where} {verdict}; the cluster's lower bound is {bound} (a chart version without " +
+                                   "dataPermissions.minimumWriteMode, or a mode the workload set lower)");
+                }
+            }
+        }
+
+        if (containers == 0 && boundRank == Rank("Enforce"))
+        {
+            violations.Add($"the release renders no container that carries {EnvironmentVariable}, so the lower bound " +
+                           $"{bound} cannot be proven");
+        }
+
+        return violations;
+    }
+
+    private static string? Judge(YamlMappingNode container, int boundRank)
+    {
+        YamlMappingNode? entry = null;
+        if (Child(container, "env") is YamlSequenceNode env)
+        {
+            entry = env.Children.OfType<YamlMappingNode>()
+                .LastOrDefault(e => Scalar(e, "name") == EnvironmentVariable);
+        }
+
+        if (entry == null)
+        {
+            if (boundRank >= Rank("Enforce"))
+            {
+                return $"has no {EnvironmentVariable} and runs the engine default AuditOnly";
+            }
+
+            return Child(container, "envFrom") != null
+                ? $"has no {EnvironmentVariable} but reads envFrom, which could set it lower"
+                : null;
+        }
+
+        if (Child(entry, "valueFrom") != null)
+        {
+            return $"takes {EnvironmentVariable} from valueFrom, which the operator cannot read";
+        }
+
+        var value = Scalar(entry, "value");
+        var rank = Rank(value);
+        return rank >= boundRank ? null : $"runs {EnvironmentVariable}='{value}'";
+    }
+
+    private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
+        List<string> violations)
+    {
+        if (string.IsNullOrWhiteSpace(manifest))
+        {
+            yield break;
+        }
+
+        var stream = new YamlStream();
+        try
+        {
+            stream.Load(new StringReader(manifest));
+        }
+        catch (Exception)
+        {
+            violations.Add("the rendered manifest cannot be read as YAML");
+            yield break;
+        }
+
+        foreach (var document in stream.Documents)
+        {
+            if (document.RootNode is not YamlMappingNode root)
+            {
+                continue;
+            }
+
+            var kind = Scalar(root, "kind") ?? string.Empty;
+            var name = Child(root, "metadata") is YamlMappingNode meta ? Scalar(meta, "name") ?? "?" : "?";
+            YamlMappingNode? podSpec = kind switch
+            {
+                "Pod" => Child(root, "spec") as YamlMappingNode,
+                "CronJob" => Path(root, "spec", "jobTemplate", "spec", "template", "spec"),
+                _ when PodTemplateKinds.Contains(kind) => Path(root, "spec", "template", "spec"),
+                _ => null
+            };
+            if (podSpec != null)
+            {
+                yield return (kind, name, podSpec);
+            }
+        }
+    }
+
+    private static YamlMappingNode? Path(YamlMappingNode node, params string[] keys)
+    {
+        YamlMappingNode? current = node;
+        foreach (var key in keys)
+        {
+            current = current == null ? null : Child(current, key) as YamlMappingNode;
+        }
+
+        return current;
+    }
+
+    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
+        mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
+
+    private static string? Scalar(YamlMappingNode mapping, string key) =>
+        Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
+}
+
+/// <summary>The rendered release does not run the cluster's lower bound of the default writer mode (AB#10093).</summary>
+public sealed class WorkloadWriteModeBoundException(string message) : Exception(message);
