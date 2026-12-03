@@ -223,7 +223,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         var normalized = workload with { IsReconciliation = false };
         var json = JsonSerializer.Serialize(normalized);
         var context = WorkloadContextValuesBuilder.Build(options, workload) ?? string.Empty;
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context));
+        // AB#10093: the lower bound of the default writer mode travels with --set, outside the context file; it is part
+        // of the desired state, so an operator that starts passing it redeploys each mesh adapter once.
+        var minimumWriteMode = WorkloadContextValuesBuilder.MinimumWriteMode(options, workload.ChartName);
+        var setPart = minimumWriteMode is null
+            ? string.Empty
+            : "\n--set--\n" + WorkloadContextValuesBuilder.MinimumWriteModePath + "=" + minimumWriteMode;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 
@@ -342,6 +348,16 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 var chartRef = $"{alias}/{workload.ChartName}";
                 var setValues = new Dictionary<string, string>();
 
+                // AB#10093 (Odin's decision 6720715): a workload may raise the default writer mode of its engine, never
+                // lower it below the cluster's. --set beats every -f layer, so the workload's ValuesYaml and its
+                // ValueOverrides cannot change the bound; the chart runs the higher of the bound and
+                // dataPermissions.defaultWriteMode. The cluster value stays the only roll-back lever.
+                var minimumWriteMode = WorkloadContextValuesBuilder.MinimumWriteMode(_options, workload.ChartName);
+                if (minimumWriteMode is not null)
+                {
+                    setValues[WorkloadContextValuesBuilder.MinimumWriteModePath] = minimumWriteMode;
+                }
+
                 // AB#4917 + AB#5350: one decision, one --set. The replica count a deploy runs with
                 // is either the hibernation pin or the live count of what is already running; two
                 // --set replicaCount= values on one command line would be resolved by argument
@@ -388,6 +404,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 ApplyAllowList(await WorkloadAllowList.ManifestViolationsAsync(rendered, ns, workload.RepositoryUrl,
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
+
+                // AB#10093: the --set of the lower bound proves nothing by itself - a chart version that does not read
+                // dataPermissions.minimumWriteMode (any octo-mesh-adapter chart before AB#10093, which a workload can
+                // pin) drops it without an error. What the dry run rendered must run at least the bound.
+                if (minimumWriteMode is not null)
+                {
+                    ApplyWriteModeBound(WorkloadWriteModeBound.Violations(rendered, minimumWriteMode), minimumWriteMode,
+                        workload, release);
+                }
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
@@ -522,6 +547,28 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
             _inFlightDeploys.TryRemove(release, out _);
         }
+    }
+
+    /// <summary>
+    /// AB#10093: refuses the deploy - before any secret or the real install - when the rendered release does not run the
+    /// cluster's lower bound of the default writer mode (<see cref="WorkloadWriteModeBound"/>). Always enforced: the bound
+    /// is the cluster's own decision, and only an <c>Enforce</c> bound refuses a chart that renders no mode at all.
+    /// </summary>
+    private void ApplyWriteModeBound(IReadOnlyList<string> violations, string bound, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var text = string.Join("; ", violations.Take(10));
+        _logger.LogError(
+            "Default writer mode: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
+        throw new WorkloadWriteModeBoundException(
+            $"Default writer mode (AB#10093) refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
+            "version that reads dataPermissions.minimumWriteMode, or raise the workload's own mode.");
     }
 
     /// <summary>

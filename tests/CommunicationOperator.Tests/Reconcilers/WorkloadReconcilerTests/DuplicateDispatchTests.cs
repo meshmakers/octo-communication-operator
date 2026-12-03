@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -242,6 +243,43 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
 
         await Assert.That(reconcile).IsEqualTo(plain);
         await Assert.That(other).IsNotEqualTo(plain);
+    }
+
+    /// <summary>The fingerprint as it was before AB#10093: request JSON and context file, no --set part.</summary>
+    private static string UnboundFingerprint(WorkloadDeployedDto workload)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(workload with { IsReconciliation = false });
+        var context = WorkloadContextValuesBuilder.Build(new OperatorOptions(), workload) ?? string.Empty;
+        var hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(json + "\n--context--\n" + context));
+        return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
+    }
+
+    [Test]
+    public async Task Fingerprint_OfAMeshAdapter_ChangesWithTheWriteModeLowerBound()
+    {
+        // AB#10093: the lower bound travels with --set, outside the context file; it must still be desired state, or a
+        // reconciliation after an operator upgrade would skip the redeploy that applies it.
+        var adapter = Dto() with { ChartName = "octo-mesh-adapter" };
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { DefaultWriteMode = "Enforce" });
+        var otherChartUnset = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions());
+        var otherChartInvalid = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions { DefaultWriteMode = "LogOnly" });
+
+        await Assert.That(enforce).IsNotEqualTo(unset);
+        await Assert.That(otherChartInvalid).IsEqualTo(otherChartUnset);
+
+        // The case of an operator upgrade with the cluster mode unset: the context file is the same for both, only the
+        // AuditOnly bound of the mesh adapter differs - it alone must change the hash.
+        var sameInputOtherChart = WorkloadReconciler.DesiredStateFingerprint(adapter with { ChartName = "voest-app" },
+            new OperatorOptions());
+        var contextOfAdapter = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter);
+        var contextOfOther = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter with { ChartName = "voest-app" });
+        await Assert.That(contextOfAdapter).IsEqualTo(contextOfOther);
+        await Assert.That(WorkloadContextValuesBuilder.MinimumWriteMode(new OperatorOptions(), adapter.ChartName))
+            .IsEqualTo("AuditOnly");
+        await Assert.That(unset).IsNotEqualTo(UnboundFingerprint(adapter));
+        await Assert.That(sameInputOtherChart).IsEqualTo(UnboundFingerprint(adapter with { ChartName = "voest-app" }));
     }
 
     [Test]

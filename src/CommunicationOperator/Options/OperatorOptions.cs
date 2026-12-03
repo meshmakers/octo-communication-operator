@@ -207,6 +207,20 @@ public class OperatorOptions
     public string? LlmGatewayUrl { get; set; }
 
     /// <summary>
+    /// Mode of the runtime engine's default writer rule in the workloads of this cluster (AB#10093,
+    /// octo-construction-kit-engine <c>DataPermissions:DefaultWriters:Mode</c>): <c>Off</c>, <c>AuditOnly</c> or
+    /// <c>Enforce</c>, written exactly so. When set, the operator injects it into each workload's Helm values as
+    /// <c>dataPermissions.defaultWriteMode</c>, which the mesh adapter chart renders as
+    /// <c>OCTO_DATAPERMISSIONS__DEFAULTWRITERS__MODE</c>. It is also the lower bound of every mesh adapter (passed with
+    /// <c>--set dataPermissions.minimumWriteMode</c>, which no values file overrides): a per-adapter ValueOverride (Path
+    /// <c>dataPermissions.defaultWriteMode</c>) may raise the mode (order Off &lt; AuditOnly &lt; Enforce), never lower
+    /// it. Empty (the default) or any other value projects no mode, the adapter keeps the engine default
+    /// <c>AuditOnly</c> and the lower bound is <c>AuditOnly</c>; the operator chart refuses any other value at render
+    /// time. Setting or changing it changes the desired state of every workload, so each is redeployed once.
+    /// </summary>
+    public string? DefaultWriteMode { get; set; }
+
+    /// <summary>
     /// Public URI of the identity service issuing the access tokens that
     /// secured trigger nodes accept. When set, the operator injects this into
     /// each workload's Helm values as <c>authUri</c>. This must be the public
