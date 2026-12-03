@@ -34,10 +34,13 @@ public enum AssetRepositoryUriVerdict
 ///             <c>http</c> only to a cluster-internal host of the form
 ///             <c>&lt;service&gt;.&lt;namespace&gt;(.&lt;label&gt;)*.svc.cluster.local</c>, lower-case DNS labels, the first one
 ///             starting with a letter (so integer or hex IPv4 literals such as <c>3405803783</c> fail). A bare service name
-///             and a short <c>*.svc</c> name are refused since AB#10420: they go through the DNS search domains and can
-///             resolve off-cluster. Residual risks the URL cannot show: an ExternalName Service under that name, and the
-///             search-domain lookup of a Service that does not exist (<c>ndots:5</c>); a cluster domain other than
-///             <c>cluster.local</c> needs https.
+///             and a short <c>*.svc</c> name are refused: they go through the DNS search domains and can
+///             resolve off-cluster.
+///             Residual risk the URL cannot close: every name with fewer than <c>ndots</c> (5) dots,
+///             <c>&lt;service&gt;.&lt;namespace&gt;.svc.cluster.local</c> included, is first tried with the search
+///             domains of the pod and the node, also for an existing Service, so a search domain with a wildcard
+///             record can answer before the cluster DNS; an ExternalName Service under that name points at an
+///             external host. Prefer https; a cluster domain other than <c>cluster.local</c> needs https.
 ///         </item>
 ///     </list>
 ///     The regular expressions are matched case-sensitively and anchored with <c>\A</c>/<c>\z</c> (<c>$</c> would accept a

@@ -357,7 +357,7 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments(" http://public.example.com/ ")]
     [Arguments("http://a.svc.example.com/")]
     [Arguments(@"https://assets.example.com\evil/")]
-    // AB#10420: a bare service name and a short *.svc name over plain http are no longer projected.
+    // Abuse cases 1 and 2: a bare service name and a short *.svc name over plain http are no longer projected.
     [Arguments("http://octo-mesh-asset-rep-services.octo.svc/")]
     [Arguments("http://asset-repo:8080/")]
     public async Task Build_AssetRepositoryServiceUriUnsetOrInvalid_EmitsNoKey(string? value)

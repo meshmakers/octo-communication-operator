@@ -7,7 +7,7 @@ using Microsoft.Extensions.Hosting;
 namespace Meshmakers.Octo.Communication.Operator.Tests.Services;
 
 /// <summary>
-///     AB#10420 (abuse case 4): the startup check is the only signal that a refused <c>Operator:AssetRepositoryServiceUri</c>
+///     Abuse case 4: the startup check is the only signal that a refused <c>Operator:AssetRepositoryServiceUri</c>
 ///     is silently not projected. Invariant: the operator's host registers <see cref="AssetRepositoryUriStartupCheck" /> as a
 ///     hosted service. The first test resolves <see cref="IHostedService" /> from the registration Program.cs uses; the
 ///     second fails when Program.cs stops calling that registration (the host itself needs a Kubernetes API and webhook

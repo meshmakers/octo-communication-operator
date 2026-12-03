@@ -23,7 +23,7 @@ internal class AssetRepositoryUriPolicyTests
     [Arguments("http://a.svc:80:80/", AssetRepositoryUriVerdict.Malformed)]
     // Trailing dot, empty label, label starting with '-'.
     [Arguments("http://a.svc./", AssetRepositoryUriVerdict.Malformed)]
-    [Arguments("http://a..svc/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
+    [Arguments("http://asset-repo..svc.cluster.local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     [Arguments("http://-a.svc/", AssetRepositoryUriVerdict.Malformed)]
     // Percent-encoded dot in the host.
     [Arguments("http://a%2esvc/", AssetRepositoryUriVerdict.Malformed)]
@@ -31,7 +31,11 @@ internal class AssetRepositoryUriPolicyTests
     [Arguments("http://public.example.com/x.svc", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     [Arguments("http://public.example.com/.svc.cluster.local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     // Upper-case label and upper-case scheme.
-    [Arguments("http://Asset-Repo.octo.svc/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
+    [Arguments("http://Asset-Repo.octo.svc.cluster.local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
+    // Upper-case cluster suffix, a suffix extended by a public domain, a trailing dot (absolute name).
+    [Arguments("http://asset-repo.octo.svc.Cluster.Local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
+    [Arguments("http://asset-repo.octo.svc.cluster.local.evil.com/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
+    [Arguments("http://asset-repo.octo.svc.cluster.local./", AssetRepositoryUriVerdict.Malformed)]
     [Arguments("HTTP://asset-repo.octo.svc/", AssetRepositoryUriVerdict.Malformed)]
     [Arguments("Https://assets.example.com/", AssetRepositoryUriVerdict.Malformed)]
     // One slash only.
@@ -70,14 +74,14 @@ internal class AssetRepositoryUriPolicyTests
     [Arguments("http://web-0.web.octo.svc.cluster.local/", AssetRepositoryUriVerdict.Accepted)]
     // https to a bare name: TLS verifies the host, so the token does not leave in clear text.
     [Arguments("https://asset-repo/", AssetRepositoryUriVerdict.Accepted)]
-    // AB#10420 abuse case 1: a bare service name resolves through the DNS search domains (node resolv.conf) and can
+    // Abuse case 1: a bare service name resolves through the DNS search domains (node resolv.conf) and can
     // reach an off-cluster host such as asset-repo.corp.example.com - refused over plain http.
     [Arguments("http://asset-repo:8080/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     [Arguments("http://asset-repo", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
-    // AB#10420 abuse case 2: a short *.svc name has fewer than ndots dots and goes through the search list as well.
+    // Abuse case 2: a short *.svc name has fewer than ndots dots and goes through the search list as well.
     [Arguments("http://octo-mesh-asset-rep-services.octo.svc/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     [Arguments("http://asset-repo.octo.svc:8080/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
-    // AB#10420 abuse case 3: no namespace label before .svc.cluster.local.
+    // Abuse case 3: no namespace label before .svc.cluster.local.
     [Arguments("http://asset-repo.svc.cluster.local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     [Arguments("http://svc.cluster.local/", AssetRepositoryUriVerdict.PlainHttpToPublicHost)]
     // Another cluster domain needs https.
