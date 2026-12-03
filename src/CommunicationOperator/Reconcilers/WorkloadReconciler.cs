@@ -550,12 +550,6 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     }
 
     /// <summary>
-    /// AB#10274 piece C: what the allow-list's mode does with <paramref name="violations"/>. Audit logs each one as a
-    /// warning and lets the deploy go on; any other mode refuses the deploy with a
-    /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
-    /// message carry rule, object, image and namespace names only - never values or the manifest.
-    /// </summary>
-    /// <summary>
     /// AB#10093: refuses the deploy - before any secret or the real install - when the rendered release does not run the
     /// cluster's lower bound of the default writer mode (<see cref="WorkloadWriteModeBound"/>). Always enforced: the bound
     /// is the cluster's own decision, and only an <c>Enforce</c> bound refuses a chart that renders no mode at all.
@@ -577,6 +571,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             "version that reads dataPermissions.minimumWriteMode, or raise the workload's own mode.");
     }
 
+    /// <summary>
+    /// AB#10274 piece C: what the allow-list's mode does with <paramref name="violations"/>. Audit logs each one as a
+    /// warning and lets the deploy go on; any other mode refuses the deploy with a
+    /// <see cref="WorkloadAllowListException"/> naming every rule, which becomes the workload's status. Logs and the
+    /// message carry rule, object, image and namespace names only - never values or the manifest.
+    /// </summary>
     private void ApplyAllowList(IReadOnlyList<WorkloadAllowListViolation> violations,
         WorkloadAllowListOptions allowList, WorkloadDeployedDto workload, string release)
     {
