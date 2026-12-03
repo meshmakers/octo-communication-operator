@@ -192,6 +192,106 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         }
     }
 
+    /// <summary>Label all pods of the communication operator chart carry, whatever their release (instance).</summary>
+    internal const string OperatorNameLabel = "app.kubernetes.io/name";
+
+    public async Task<bool?> IsAnotherOperatorPodAliveAsync(string releaseNamespace,
+        CancellationToken cancellationToken = default)
+    {
+        var ownNamespace = Environment.GetEnvironmentVariable("POD_NAMESPACE");
+        var ownName = Environment.GetEnvironmentVariable("HOSTNAME");
+        if (string.IsNullOrWhiteSpace(ownName))
+        {
+            ownName = Environment.MachineName;
+        }
+
+        if (string.IsNullOrWhiteSpace(ownNamespace) || string.IsNullOrWhiteSpace(ownName))
+        {
+            return null;
+        }
+
+        return await IsAnotherOperatorPodAliveAsync(ownNamespace, ownName, releaseNamespace, cancellationToken);
+    }
+
+    /// <summary>Core of <see cref="IsAnotherOperatorPodAliveAsync(string, CancellationToken)"/> against this gateway's client.</summary>
+    internal Task<bool?> IsAnotherOperatorPodAliveAsync(string ownNamespace, string ownName,
+        string releaseNamespace, CancellationToken cancellationToken) =>
+        IsAnotherOperatorPodAliveAsync(ownNamespace, ownName, releaseNamespace,
+            (name, ns, ct) => _kubernetesClient.CoreV1.ReadNamespacedPodAsync(name, ns, cancellationToken: ct),
+            async (ns, selector, ct) =>
+                (await _kubernetesClient.CoreV1.ListNamespacedPodAsync(ns, labelSelector: selector, cancellationToken: ct)).Items,
+            cancellationToken);
+
+    /// <summary>
+    /// Testable core: reads this pod, takes its <c>app.kubernetes.io/name</c> label and lists the pods with that label in
+    /// this pod's namespace and in the release namespace. Fail closed: no label, a read or list error (403 included)
+    /// = <c>null</c>.
+    /// </summary>
+    internal static async Task<bool?> IsAnotherOperatorPodAliveAsync(string ownNamespace, string ownName,
+        string releaseNamespace,
+        Func<string, string, CancellationToken, Task<V1Pod>> readPod,
+        Func<string, string, CancellationToken, Task<IList<V1Pod>>> listPods,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var self = await readPod(ownName, ownNamespace, cancellationToken);
+            if (self?.Metadata?.Labels == null
+                || !self.Metadata.Labels.TryGetValue(OperatorNameLabel, out var operatorName)
+                || string.IsNullOrWhiteSpace(operatorName))
+            {
+                return null;
+            }
+
+            var selector = $"{OperatorNameLabel}={operatorName}";
+            foreach (var ns in new[] { ownNamespace, releaseNamespace }.Where(n => !string.IsNullOrWhiteSpace(n))
+                         .Distinct(StringComparer.Ordinal))
+            {
+                var pods = await listPods(ns, selector, cancellationToken);
+                if (pods == null)
+                {
+                    // No list is no answer: fail closed.
+                    return null;
+                }
+
+                if (AnyOtherLiveOperatorPod(self, pods))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Not in a pod, no permission to list pods in the release namespace, API error: cannot tell.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// AB#10423: whether <paramref name="pods"/> (already filtered to the operator chart's name label) holds a live
+    /// pod other than <paramref name="self"/>. Every other pod counts - another replica of this release, another
+    /// operator release (e.g. an edge operator) - unless it is in phase <c>Succeeded</c> or <c>Failed</c>; a
+    /// terminating pod (deletion timestamp set, still running) counts, its helm process may still run.
+    /// </summary>
+    internal static bool AnyOtherLiveOperatorPod(V1Pod self, IEnumerable<V1Pod> pods) =>
+        pods.Any(p => !IsSamePod(p, self) && IsAlive(p));
+
+    private static bool IsSamePod(V1Pod pod, V1Pod self) =>
+        !string.IsNullOrEmpty(self.Metadata?.Uid)
+            ? string.Equals(pod.Metadata?.Uid, self.Metadata.Uid, StringComparison.Ordinal)
+            : string.Equals(pod.Metadata?.Name, self.Metadata?.Name, StringComparison.Ordinal)
+              && string.Equals(pod.Metadata?.NamespaceProperty, self.Metadata?.NamespaceProperty, StringComparison.Ordinal);
+
+    private static bool IsAlive(V1Pod pod) =>
+        !string.Equals(pod.Status?.Phase, "Succeeded", StringComparison.Ordinal)
+        && !string.Equals(pod.Status?.Phase, "Failed", StringComparison.Ordinal);
+
     public async Task<bool?> IsNamespacedKindAsync(string apiVersion, string kind,
         CancellationToken cancellationToken = default)
     {

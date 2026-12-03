@@ -10,7 +10,9 @@ public class CreateDeploymentSiteAsyncTests : DeploymentSiteManagerTestsBase
     {
         Gateway.DeploymentSiteExistsAsync(DeploymentSiteNamespace, ExpectedCrName).Returns(true);
 
-        await Manager.CreateDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+        var created = await Manager.CreateDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+
+        await Assert.That(created).IsFalse();
 
         await Gateway.DidNotReceive().CreateDeploymentSiteAsync(
             Arg.Any<string>(), Arg.Any<object>(), Arg.Any<CancellationToken>());
@@ -24,7 +26,9 @@ public class CreateDeploymentSiteAsyncTests : DeploymentSiteManagerTestsBase
         Gateway.DeploymentSiteExistsAsync(DeploymentSiteNamespace, ExpectedCrName).Returns(false);
         Gateway.SecretExistsAsync(DeploymentSiteNamespace, ExpectedSecretName).Returns(false);
 
-        await Manager.CreateDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+        var created = await Manager.CreateDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+
+        await Assert.That(created).IsTrue();
 
         await Gateway.Received(1).CreateSecretAsync(DeploymentSiteNamespace, Arg.Any<V1Secret>());
         await Gateway.Received(1).CreateDeploymentSiteAsync(DeploymentSiteNamespace, Arg.Any<object>());

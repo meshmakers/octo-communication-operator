@@ -167,7 +167,9 @@ public class RegistrationRetryTests : OperatorHubServiceTestsBase
         // with back-off the attempts are 20, 40, 80, 160, 320, 640 ms apart.
         await Assert.That(Volatile.Read(ref registerCalls)).IsLessThanOrEqualTo(10);
         await Assert.That(deploymentSite.IsRegistered).IsFalse();
-        await Assert.That(deploymentSite.NextRegistrationAttempt).IsGreaterThan(DateTimeOffset.UtcNow);
+        // A back-off is set. (Comparing it with "now" after the 600 ms wait raced the next 640 ms step and failed
+        // now and then under load; the call count above is what proves the back-off.)
+        await Assert.That(deploymentSite.NextRegistrationAttempt).IsGreaterThan(DateTimeOffset.MinValue);
     }
 
     [Test]

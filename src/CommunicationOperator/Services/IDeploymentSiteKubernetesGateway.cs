@@ -32,6 +32,18 @@ public interface IDeploymentSiteKubernetesGateway
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// AB#10423: whether a communication operator pod other than this one is alive and could therefore hold a
+    /// helm lock on a release in <paramref name="releaseNamespace"/>. Looks at every pod with this pod's
+    /// <c>app.kubernetes.io/name</c> label - every replica and every operator release of the same chart (central
+    /// or edge, any instance) - in this pod's namespace and in <paramref name="releaseNamespace"/>. A pod counts as
+    /// alive until it is gone or in phase <c>Succeeded</c>/<c>Failed</c>; a terminating pod is still alive.
+    /// <c>true</c>: another operator pod is alive; <c>false</c>: this pod is provably the only one;
+    /// <c>null</c>: cannot tell (not running in a pod, no label, no permission, API error) - callers must then
+    /// treat the lock as possibly held.
+    /// </summary>
+    Task<bool?> IsAnotherOperatorPodAliveAsync(string releaseNamespace, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Patches <c>spec.replicas</c> on every Deployment carrying the
     /// <c>app.kubernetes.io/instance={instance}</c> label (AB#4917, on-demand lifecycle).
     /// The label lookup is deliberate — Application charts may render resource names as

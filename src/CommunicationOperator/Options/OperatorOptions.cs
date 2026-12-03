@@ -78,14 +78,31 @@ public class OperatorOptions
     public string WorkloadCommunicationControllerUri { get; set; } = string.Empty;
 
     /// <summary>
-    /// Interval in seconds between retry attempts for deployment site registrations
-    /// that the controller rejected while the hub connection stayed alive
-    /// (e.g. a transient CkCache error during a parallel service startup).
+    /// Cadence in seconds of the retry loop for deployment site registrations that did not
+    /// go through while the hub connection stayed alive (e.g. a transient CkCache error during a
+    /// parallel service startup), and the first back-off step of a site whose retry failed: a
+    /// site is retried after 1x, 2x, 4x … this value, capped at
+    /// <see cref="DeploymentSiteRegistrationRetryMaxSeconds"/> (AB#8160, AB#10423).
     /// Values &lt;= 0 disable the retry loop, leaving only the
     /// reconnect-driven re-registration. Fractional values are allowed
     /// (used by tests to drive the loop fast).
     /// </summary>
-    public double DeploymentSiteRegistrationRetrySeconds { get; set; } = 30;
+    public double DeploymentSiteRegistrationRetrySeconds { get; set; } = 2;
+
+    /// <summary>
+    /// Upper bound in seconds of the per-site back-off of the registration retry loop
+    /// (AB#8160): a registration the controller keeps rejecting — e.g. the tenant was deleted
+    /// while the DeploymentSite CR survived — is not retried more often than this. Values below
+    /// <see cref="DeploymentSiteRegistrationRetrySeconds"/> count as that value.
+    /// </summary>
+    public double DeploymentSiteRegistrationRetryMaxSeconds { get; set; } = 960;
+
+    /// <summary>
+    /// How many workload commands (deploy, undeploy, scale) of different helm releases run at
+    /// the same time (AB#10423). Commands of the same release always run one after the other,
+    /// in the order the controller sent them. Values below 1 count as 1.
+    /// </summary>
+    public int WorkloadCommandConcurrency { get; set; } = 4;
 
     /// <summary>
     /// Whether adapter pods should ignore certificate validation.

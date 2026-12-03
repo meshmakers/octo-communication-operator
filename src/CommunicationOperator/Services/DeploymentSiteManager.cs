@@ -22,7 +22,7 @@ public class DeploymentSiteManager : IDeploymentSiteManager
         _gateway = gateway;
     }
 
-    public async Task CreateDeploymentSiteAsync(string tenantId, string deploymentSiteRtId)
+    public async Task<bool> CreateDeploymentSiteAsync(string tenantId, string deploymentSiteRtId)
     {
         var crName = GetCrName(tenantId, deploymentSiteRtId);
         var ns = _options.DeploymentSiteNamespace;
@@ -32,7 +32,7 @@ public class DeploymentSiteManager : IDeploymentSiteManager
             _logger.LogInformation(
                 "DeploymentSite CR '{CrName}' already exists in namespace '{Namespace}', skipping creation",
                 crName, ns);
-            return;
+            return false;
         }
 
         await CreateBrokerSecretIfMissingAsync(tenantId, deploymentSiteRtId, ns);
@@ -43,6 +43,7 @@ public class DeploymentSiteManager : IDeploymentSiteManager
             crName, ns, tenantId, deploymentSiteRtId);
         await _gateway.CreateDeploymentSiteAsync(ns, resource);
         _logger.LogInformation("DeploymentSite CR '{CrName}' created successfully", crName);
+        return true;
     }
 
     public async Task DeleteDeploymentSiteAsync(string tenantId, string deploymentSiteRtId)

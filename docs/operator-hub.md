@@ -35,8 +35,13 @@ deployment site ...", queued controller-side).
 `OperatorHubService.RetryDeploymentSiteRegistrationLoopAsync` closes the gap:
 
 - Started once in `ExecuteAsync`, runs for the service lifetime, cadence
-  `OperatorOptions.DeploymentSiteRegistrationRetrySeconds` (default 30, fractional
-  values allowed for tests, `<= 0` disables with a warning).
+  `OperatorOptions.DeploymentSiteRegistrationRetrySeconds` (default 2 since AB#10423,
+  before 30; fractional values allowed for tests, `<= 0` disables with a warning).
+- It also registers sites whose first registration never reached the controller (the
+  connection was still connecting) and sites a tenant pre-update unregistered. Its log
+  line reads "Registered deployment site … from the registration retry loop (n failed
+  retry attempt(s) before)"; the old "Recovered registration … after an earlier failure"
+  sent the AB#10423 diagnosis the wrong way.
 - Each tick (only while `client.IsAlive`): registers every owned deployment site with
   `IsRegistered == false`, flips the flag on success, and fires the per-site
   reverse-sync (`ReportDeployedDeploymentSiteAsync`) so a drifted `DeploymentState` is
@@ -66,8 +71,12 @@ the entry of the deleted site came back as a zombie no CR backed. Since then:
   entries still in the registry. A failed re-registration is a WARN and is left
   to the retry loop (no exception, no ERROR).
 - The retry loop backs off per deployment site: after the n-th consecutive
-  rejection the next attempt waits `interval x 2^(n-1)`, capped at
-  `RegistrationRetryMaxBackoffFactor` (32, i.e. 16 min at the default 30 s).
+  rejection the next attempt waits `interval x 2^(n-1)` (2 s, 4 s, 8 s … at the
+  default), capped at `DeploymentSiteRegistrationRetryMaxSeconds` (960 s = 16 min,
+  `OperatorHubService.RegistrationBackoff`).
+- During the pre-update wait the site's next retry attempt is set to the end of the
+  wait, so the retry loop no longer re-registers the site a moment after the
+  unregister (AB#10423).
   Success and a connection drop (`ResetRegistrationState`) reset the back-off.
   The WARN names the failure count and the hint to delete the DeploymentSite CR
   when the tenant or site was deleted.
@@ -78,7 +87,53 @@ the entry of the deleted site came back as a zombie no CR backed. Since then:
 Tests: `Services/OperatorHubServiceTests/RegistrationRetryTests` —
 rejected-on-connect recovers via retry, recovery fires the per-site
 reverse-sync, connect callback resets registration state, `<= 0` disables
-the loop.
+the loop; `RegistrationBackoffTests` — back-off steps and cap, connect retry
+delays, a rejected registration with the default options is retried within seconds.
+
+## Hub Handlers and the Workload Queue
+
+The SignalR client runs the hub handlers of one connection **one after the other**,
+each awaited before the next message is read. Until AB#10423 `WorkloadDeployedAsync`
+awaited the whole helm install inside the handler (~45 s for a Mesh Adapter). On a
+shared test cluster (2026-12-02) a burst of 27 adapter upgrades kept a new tenant's
+`DeploymentSiteDeployed` waiting for 6.5 min: the controller had sent it at once, but
+the operator read it only after the burst; until then the controller queued the new
+tenant's workloads ("No operator currently owns deployment site …").
+
+Since then:
+
+- **Site messages run on the handler, never behind helm.** `DeploymentSiteDeployedAsync`
+  (CR create) and `DeploymentSiteUndeployedAsync` (CR delete) are short and run directly;
+  the CR reconcile registers the site within seconds.
+- **Workload commands go into the workload queue** (`KeyedWorkQueue`): deploy, undeploy
+  and scale return at once. The key is the helm release, so the commands of one release
+  run strictly in the order the controller sent them and never two at once; different
+  releases run in parallel, at most `WorkloadCommandConcurrency` (default 4).
+  `helm repo add`/`repo update` run one at a time (`HelmRunner`).
+- **New sites take the priority lane.** Workloads of a new site start before every waiting
+  upgrade, and one slot of the concurrency is kept for them, so a new tenant's first adapter
+  starts as soon as its site is owned. A site is new for 10 min
+  (`OperatorHubService.NewSitePriorityWindow`) after the controller sent
+  `DeploymentSiteDeployed`, after its CR was created from the deployed-site list of a
+  (re)connect (also the first connect after an operator restart), or after the creation time
+  of its DeploymentSite CR (a CR the replaced pod created just before).
+- **Tenant pre-updates run in their own queue**, one at a time per tenant, so their 5 s
+  wait never holds back the connection.
+- A site whose CR cannot be created on (re)connect no longer stops the CRs of the other
+  sites or the registration replay.
+- The connect loop retries after 2 s, 4 s, 8 s, 16 s, then every 30 s (before: 30 s).
+
+Known limitation: a site undeploy no longer waits for workload undeploys still queued
+for that site; the CR can be deleted before their `helm uninstall` runs (the uninstall
+of an already removed release is a success).
+
+Tests: `Services/KeyedWorkQueueTests` (order per key, concurrency, priority lane,
+failure isolation), `Services/OperatorHubServiceTests/SiteOwnershipDuringWorkloadBurstTests`
+(a site sent behind 24 installs, one created while the operator reconnects and one created
+while the operator restarts, is owned within 5 s and its adapter installs within 30 s; a site
+whose CR the replaced pod created keeps the priority lane, an old CR does not; a burst never
+runs two helm operations on one release and keeps the concurrency bound). Counter-check: with the handler awaiting
+the queue again, the first test fails (site owned only after 10 s and more).
 
 
 ## Reverse-Sync on Reconnect

@@ -26,6 +26,7 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
         // Service was never started → _client is null. The callback must
         // still tolerate this and not crash the test process.
         await Service.WorkloadDeployedAsync(Dto());
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await WorkloadReconciler.Received(1).DeployAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>());
     }
@@ -38,6 +39,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
         var setup = await StartConnectedAsync();
 
         await Service.WorkloadDeployedAsync(Dto());
+
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s =>
@@ -61,6 +64,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
 
         await Service.WorkloadDeployedAsync(Dto());
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s =>
                 !s.Success
@@ -83,6 +88,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
 
         await Service.WorkloadDeployedAsync(Dto() with { ChartVersion = "" });
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.InstalledChartVersion == "0.1.261201005"));
 
@@ -99,6 +106,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
             .ThrowsAsync(new InvalidOperationException("chart octo-mesh-demo-app matching 3.5.89 not found"));
 
         await Service.WorkloadDeployedAsync(Dto());
+
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s => !s.Success && s.InstalledChartVersion == null));
@@ -123,6 +132,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
 
         await Service.WorkloadDeployedAsync(Dto());
 
+        await Service.WhenWorkloadCommandsIdleAsync();
+
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.StatusMessage == null && s.InstalledChartVersion == null));
 
@@ -139,6 +150,8 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
             .Returns((string?)null);
 
         await Service.WorkloadDeployedAsync(Dto());
+
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(
             Arg.Is<WorkloadDeploymentStatusDto>(s => s.Success && s.InstalledChartVersion == null));
@@ -159,6 +172,7 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
         // Both the reconciler and the status report could throw. The
         // callback must swallow both so the SignalR hub stays alive.
         await Service.WorkloadDeployedAsync(Dto());
+        await Service.WhenWorkloadCommandsIdleAsync();
 
         await ((IHostedService)Service).StopAsync(CancellationToken.None);
     }

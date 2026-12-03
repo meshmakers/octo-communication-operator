@@ -12,7 +12,25 @@ namespace Meshmakers.Octo.Communication.Operator.Helm;
 public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> logger,
     IOptions<OperatorOptions> options) : IHelmRunner
 {
+    // AB#10423: deploys of different releases now run in parallel. `helm repo add` / `repo update`
+    // rewrite the shared repositories file and index cache, so they run one at a time.
+    private readonly SemaphoreSlim _repoGate = new(1, 1);
+
     public async Task EnsureRepoAsync(string alias, string url, string? username, string? password,
+        CancellationToken cancellationToken)
+    {
+        await _repoGate.WaitAsync(cancellationToken);
+        try
+        {
+            await EnsureRepoCoreAsync(alias, url, username, password, cancellationToken);
+        }
+        finally
+        {
+            _repoGate.Release();
+        }
+    }
+
+    private async Task EnsureRepoCoreAsync(string alias, string url, string? username, string? password,
         CancellationToken cancellationToken)
     {
         var addArgs = new List<string> { "repo", "add", alias, url, "--force-update" };
