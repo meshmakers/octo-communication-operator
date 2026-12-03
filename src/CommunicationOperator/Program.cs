@@ -147,7 +147,8 @@ try
     // hosted services are started sequentially.
     // AB#10404 - one WARN at startup (without the value) when Operator:AssetRepositoryServiceUri breaks the
     // https-unless-cluster-internal rule; such a value is not projected into the workloads.
-    builder.Services.AddHostedService<AssetRepositoryUriStartupCheck>();
+    // The registration lives in AddAssetRepositoryUriStartupCheck; a source guard test pins this call.
+    builder.Services.AddAssetRepositoryUriStartupCheck();
     builder.Services.AddSingleton<IServiceClientAccessToken, ServiceClientAccessToken>();
     builder.Services
         .AddSingleton<IConfigureOptions<AuthenticatorOptions>, ConfigureOperatorAuthenticatorOptions>();
