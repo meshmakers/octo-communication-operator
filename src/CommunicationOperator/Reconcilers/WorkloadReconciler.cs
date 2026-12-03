@@ -223,7 +223,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         var normalized = workload with { IsReconciliation = false };
         var json = JsonSerializer.Serialize(normalized);
         var context = WorkloadContextValuesBuilder.Build(options, workload) ?? string.Empty;
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context));
+        // AB#10093: the lower bound of the default writer mode travels with --set, outside the context file; it is part
+        // of the desired state, so an operator that starts passing it redeploys each mesh adapter once.
+        var minimumWriteMode = WorkloadContextValuesBuilder.MinimumWriteMode(options, workload.ChartName);
+        var setPart = minimumWriteMode is null
+            ? string.Empty
+            : "\n--set--\n" + WorkloadContextValuesBuilder.MinimumWriteModePath + "=" + minimumWriteMode;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 
@@ -341,6 +347,16 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 var chartRef = $"{alias}/{workload.ChartName}";
                 var setValues = new Dictionary<string, string>();
+
+                // AB#10093 (Odin's decision 6720715): a workload may raise the default writer mode of its engine, never
+                // lower it below the cluster's. --set beats every -f layer, so the workload's ValuesYaml and its
+                // ValueOverrides cannot change the bound; the chart runs the higher of the bound and
+                // dataPermissions.defaultWriteMode. The cluster value stays the only roll-back lever.
+                var minimumWriteMode = WorkloadContextValuesBuilder.MinimumWriteMode(_options, workload.ChartName);
+                if (minimumWriteMode is not null)
+                {
+                    setValues[WorkloadContextValuesBuilder.MinimumWriteModePath] = minimumWriteMode;
+                }
 
                 // AB#4917 + AB#5350: one decision, one --set. The replica count a deploy runs with
                 // is either the hibernation pin or the live count of what is already running; two

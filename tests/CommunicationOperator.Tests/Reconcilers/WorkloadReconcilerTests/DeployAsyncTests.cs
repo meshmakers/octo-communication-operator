@@ -385,6 +385,75 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    [Arguments("Enforce", "Off")]
+    [Arguments("Enforce", "AuditOnly")]
+    [Arguments("AuditOnly", "Off")]
+    public async Task DeployAsync_MeshAdapter_PassesClusterWriteModeAsLowerBoundOverWorkloadValues(
+        string clusterMode, string workloadMode)
+    {
+        // AB#10093, Odin's decision 6720715: a workload may not lower the default writer mode below the cluster's.
+        // The workload tries both of its own layers (ValuesYaml and a ValueOverride), also on the bound's own path;
+        // the bound travels with --set, which helm applies after every -f file, so the workload cannot reach it.
+        Options.DefaultWriteMode = clusterMode;
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "dataPermissions.defaultWriteMode", Value = workloadMode },
+            new ValueOverrideDto { Path = "dataPermissions.minimumWriteMode", Value = "Off" },
+        }) with
+        {
+            ChartName = "octo-mesh-adapter",
+            ValuesYaml = $"dataPermissions:\n  defaultWriteMode: \"{workloadMode}\"\n  minimumWriteMode: \"Off\"\n",
+        };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallDryRunAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set =>
+                set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == clusterMode),
+            Arg.Any<CancellationToken>());
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set =>
+                set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == clusterMode),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_MeshAdapterWithoutClusterMode_PassesAuditOnlyAsLowerBound()
+    {
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "dataPermissions.defaultWriteMode", Value = "Off" },
+        }) with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set =>
+                set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == "AuditOnly"),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_OtherChart_PassesNoWriteModeBound()
+    {
+        Options.DefaultWriteMode = "Enforce";
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumWriteMode")),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task DeployAsync_NotHibernated_DoesNotSetReplicaCount()
     {
         // Default DTO has Hibernated = false and the base class leaves the

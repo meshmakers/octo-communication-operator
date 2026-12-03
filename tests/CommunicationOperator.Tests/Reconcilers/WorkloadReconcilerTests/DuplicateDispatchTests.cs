@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -242,6 +243,21 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
 
         await Assert.That(reconcile).IsEqualTo(plain);
         await Assert.That(other).IsNotEqualTo(plain);
+    }
+
+    [Test]
+    public async Task Fingerprint_OfAMeshAdapter_ChangesWithTheWriteModeLowerBound()
+    {
+        // AB#10093: the lower bound travels with --set, outside the context file; it must still be desired state, or a
+        // reconciliation after an operator upgrade would skip the redeploy that applies it.
+        var adapter = Dto() with { ChartName = "octo-mesh-adapter" };
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { DefaultWriteMode = "Enforce" });
+        var otherChartUnset = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions());
+        var otherChartInvalid = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions { DefaultWriteMode = "LogOnly" });
+
+        await Assert.That(enforce).IsNotEqualTo(unset);
+        await Assert.That(otherChartInvalid).IsEqualTo(otherChartUnset);
     }
 
     [Test]

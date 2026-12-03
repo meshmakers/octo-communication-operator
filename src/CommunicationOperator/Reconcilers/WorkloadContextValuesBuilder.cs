@@ -98,9 +98,10 @@ public static class WorkloadContextValuesBuilder
         }
 
         // AB#10093 — cluster mode of the runtime engine's default writer rule in the workloads (the mesh adapter hosts
-        // the engine). Lowest layer, so a per-adapter ValueOverride (Path dataPermissions.defaultWriteMode) keeps
-        // winning. Only the three exact mode names are projected: anything else would fail the render of every adapter
-        // on the cluster, and projecting nothing keeps the engine default AuditOnly.
+        // the engine). Lowest layer: a per-adapter ValueOverride (Path dataPermissions.defaultWriteMode) may raise it,
+        // never lower it - the reconciler passes the cluster's mode as the lower bound with --set (MinimumWriteMode).
+        // Only the three exact mode names are projected: anything else would fail the render of every adapter on the
+        // cluster, and projecting nothing keeps the engine default AuditOnly.
         if (IsValidDefaultWriteMode(options.DefaultWriteMode))
         {
             root["dataPermissions"] = new Dictionary<string, object>
@@ -290,6 +291,32 @@ public static class WorkloadContextValuesBuilder
     /// </summary>
     internal static bool IsValidDefaultWriteMode(string? value) =>
         value?.Trim() is "Off" or "AuditOnly" or "Enforce";
+
+    /// <summary>Helm value path of the cluster's lower bound for the default writer mode (AB#10093).</summary>
+    internal const string MinimumWriteModePath = "dataPermissions.minimumWriteMode";
+
+    /// <summary>Charts that host the runtime engine and read <see cref="MinimumWriteModePath"/>.</summary>
+    internal static readonly IReadOnlySet<string> ChartsReadingMinimumWriteMode =
+        new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter" };
+
+    /// <summary>
+    ///     The lower bound of the default writer mode a workload may run with (AB#10093, Odin's decision 6720715): the
+    ///     cluster's mode (<see cref="OperatorOptions.DefaultWriteMode"/>), or <c>AuditOnly</c> - the engine default -
+    ///     when the cluster sets none or an invalid one. The operator passes it with <c>--set</c>, which beats every
+    ///     values file, so neither the workload's <c>ValuesYaml</c> nor a ValueOverride can lower it; the chart runs the
+    ///     higher of this bound and <c>dataPermissions.defaultWriteMode</c> (order Off &lt; AuditOnly &lt; Enforce). A
+    ///     workload may raise its own mode, never lower it below the cluster's. <c>null</c> for charts that do not read
+    ///     the bound (an unknown value could break a chart with a strict values schema).
+    /// </summary>
+    internal static string? MinimumWriteMode(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMinimumWriteMode.Contains(chartName))
+        {
+            return null;
+        }
+
+        return IsValidDefaultWriteMode(options.DefaultWriteMode) ? options.DefaultWriteMode!.Trim() : "AuditOnly";
+    }
 
     /// <summary>
     ///     True for the URL form the mesh adapter and its chart accept for the LLM gateway (AB#8452): an

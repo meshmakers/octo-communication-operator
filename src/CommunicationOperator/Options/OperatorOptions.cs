@@ -211,10 +211,12 @@ public class OperatorOptions
     /// octo-construction-kit-engine <c>DataPermissions:DefaultWriters:Mode</c>): <c>Off</c>, <c>AuditOnly</c> or
     /// <c>Enforce</c>, written exactly so. When set, the operator injects it into each workload's Helm values as
     /// <c>dataPermissions.defaultWriteMode</c>, which the mesh adapter chart renders as
-    /// <c>OCTO_DATAPERMISSIONS__DEFAULTWRITERS__MODE</c>. It is the lowest value layer: a per-adapter ValueOverride
-    /// (Path <c>dataPermissions.defaultWriteMode</c>) still wins. Empty (the default) or any other value projects
-    /// nothing, and the adapter keeps the engine default <c>AuditOnly</c>; the operator chart refuses any other value
-    /// at render time. Setting or changing it changes the desired state of every workload, so each is redeployed once.
+    /// <c>OCTO_DATAPERMISSIONS__DEFAULTWRITERS__MODE</c>. It is also the lower bound of every mesh adapter (passed with
+    /// <c>--set dataPermissions.minimumWriteMode</c>, which no values file overrides): a per-adapter ValueOverride (Path
+    /// <c>dataPermissions.defaultWriteMode</c>) may raise the mode (order Off &lt; AuditOnly &lt; Enforce), never lower
+    /// it. Empty (the default) or any other value projects no mode, the adapter keeps the engine default
+    /// <c>AuditOnly</c> and the lower bound is <c>AuditOnly</c>; the operator chart refuses any other value at render
+    /// time. Setting or changing it changes the desired state of every workload, so each is redeployed once.
     /// </summary>
     public string? DefaultWriteMode { get; set; }
 

@@ -471,6 +471,38 @@ internal class WorkloadContextValuesBuilderTests
     }
 
     [Test]
+    [Arguments("Off", "Off")]
+    [Arguments("AuditOnly", "AuditOnly")]
+    [Arguments("Enforce", "Enforce")]
+    [Arguments(" Enforce ", "Enforce")]
+    [Arguments(null, "AuditOnly")]
+    [Arguments("", "AuditOnly")]
+    [Arguments("enforce", "AuditOnly")]
+    [Arguments("LogOnly", "AuditOnly")]
+    public async Task MinimumWriteMode_MeshAdapter_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
+    {
+        // AB#10093, Odin's decision 6720715: the cluster's mode is the lower bound of every mesh adapter; without a
+        // valid cluster mode the bound is the engine default AuditOnly, so no workload can switch the rule Off itself.
+        var bound = WorkloadContextValuesBuilder.MinimumWriteMode(
+            new OperatorOptions { DefaultWriteMode = clusterMode }, "octo-mesh-adapter");
+
+        await Assert.That(bound).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("voest-app")]
+    [Arguments("octo-mesh-adapter-fork")]
+    [Arguments("OCTO-MESH-ADAPTER")]
+    public async Task MinimumWriteMode_OtherCharts_PassNoBound(string? chartName)
+    {
+        var bound = WorkloadContextValuesBuilder.MinimumWriteMode(
+            new OperatorOptions { DefaultWriteMode = "Enforce" }, chartName);
+
+        await Assert.That(bound).IsNull();
+    }
+
+    [Test]
     public async Task Build_AuthUri_EmitsTopLevelKey()
     {
         var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
