@@ -97,6 +97,18 @@ public static class WorkloadContextValuesBuilder
             root["llmGatewayUrl"] = options.LlmGatewayUrl!.Trim();
         }
 
+        // AB#10093 — cluster mode of the runtime engine's default writer rule in the workloads (the mesh adapter hosts
+        // the engine). Lowest layer, so a per-adapter ValueOverride (Path dataPermissions.defaultWriteMode) keeps
+        // winning. Only the three exact mode names are projected: anything else would fail the render of every adapter
+        // on the cluster, and projecting nothing keeps the engine default AuditOnly.
+        if (IsValidDefaultWriteMode(options.DefaultWriteMode))
+        {
+            root["dataPermissions"] = new Dictionary<string, object>
+            {
+                ["defaultWriteMode"] = options.DefaultWriteMode!.Trim(),
+            };
+        }
+
         // 🔴 AB#5303 item 2 — the projection that was lost. AdapterReconciler emitted
         // OCTO_ADAPTER__IGNORECERTIFICATEVALIDATION into the pod's environment until it was deleted
         // with the move to Helm (028739e, 2026-05-13); the chart never grew an equivalent, and a
@@ -270,6 +282,14 @@ public static class WorkloadContextValuesBuilder
     /// </summary>
     internal static bool IsValidAssetRepositoryUrl(string? value) =>
         AssetRepositoryUriPolicy.Evaluate(value?.Trim()) == AssetRepositoryUriVerdict.Accepted;
+
+    /// <summary>
+    ///     True for the modes of the engine's default writer rule the mesh adapter chart accepts (AB#10093):
+    ///     <c>Off</c>, <c>AuditOnly</c> or <c>Enforce</c>, case-sensitive (surrounding blanks ignored), as the chart
+    ///     checks the value case-sensitively and fails the render of every adapter of the cluster otherwise.
+    /// </summary>
+    internal static bool IsValidDefaultWriteMode(string? value) =>
+        value?.Trim() is "Off" or "AuditOnly" or "Enforce";
 
     /// <summary>
     ///     True for the URL form the mesh adapter and its chart accept for the LLM gateway (AB#8452): an

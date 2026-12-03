@@ -432,6 +432,45 @@ internal class WorkloadContextValuesBuilderTests
     }
 
     [Test]
+    [Arguments("Off")]
+    [Arguments("AuditOnly")]
+    [Arguments("Enforce")]
+    [Arguments(" Enforce ")]
+    public async Task Build_DefaultWriteMode_EmitsNestedKey(string value)
+    {
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            DefaultWriteMode = value,
+        });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).Contains("\"dataPermissions\":");
+        await Assert.That(yaml!).Contains($"\"defaultWriteMode\": \"{value.Trim()}\"");
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("   ")]
+    [Arguments("enforce")]
+    [Arguments("ENFORCE")]
+    [Arguments("LogOnly")]
+    [Arguments("true")]
+    [Arguments("Enforce; Off")]
+    public async Task Build_DefaultWriteModeUnsetOrInvalid_EmitsNoKey(string? value)
+    {
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            ReportingServiceUri = "http://octo-reporting.octo.svc.cluster.local",
+            DefaultWriteMode = value,
+        });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).DoesNotContain("dataPermissions");
+        await Assert.That(yaml!).DoesNotContain("defaultWriteMode");
+    }
+
+    [Test]
     public async Task Build_AuthUri_EmitsTopLevelKey()
     {
         var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
