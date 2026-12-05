@@ -221,6 +221,22 @@ public class OperatorOptions
     public string? DefaultWriteMode { get; set; }
 
     /// <summary>
+    /// Mode of the runtime engine's per-type writer sets in the workloads of this cluster (AB#10577,
+    /// octo-construction-kit-engine <c>DataPermissions:DefaultWriters:TypeRolesMode</c>; e.g. the deploy-deciding
+    /// System.Communication types need <c>CommunicationManagement</c> or <c>TenantManagement</c>): <c>Off</c>,
+    /// <c>AuditOnly</c> or <c>Enforce</c>. When set, the operator injects it into each workload's Helm values as
+    /// <c>dataPermissions.typeRolesMode</c>, which the mesh adapter chart renders as
+    /// <c>OCTO_DATAPERMISSIONS__DEFAULTWRITERS__TYPEROLESMODE</c>, and passes it as every mesh adapter's lower bound
+    /// (<c>--set dataPermissions.minimumTypeRolesMode</c>): a per-adapter ValueOverride (Path
+    /// <c>dataPermissions.typeRolesMode</c>) may raise the mode, never lower it. Empty (the default) projects nothing and
+    /// passes no bound - the adapters keep the engine default <c>AuditOnly</c> and no workload changes; a rendered mesh
+    /// adapter release below <c>AuditOnly</c> is still refused. Any other value is taken as <c>Enforce</c> (fail closed, as
+    /// the engine does) and logged at start; the operator chart refuses it at render time. Setting or changing it changes
+    /// the context values of every workload (of every chart), so each is redeployed once.
+    /// </summary>
+    public string? TypeRolesMode { get; set; }
+
+    /// <summary>
     /// Public URI of the identity service issuing the access tokens that
     /// secured trigger nodes accept. When set, the operator injects this into
     /// each workload's Helm values as <c>authUri</c>. This must be the public

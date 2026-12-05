@@ -229,6 +229,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         var setPart = minimumWriteMode is null
             ? string.Empty
             : "\n--set--\n" + WorkloadContextValuesBuilder.MinimumWriteModePath + "=" + minimumWriteMode;
+        // AB#10577: the same for the bound of the per-type writer sets; absent while the cluster sets no mode, so an
+        // operator upgrade without operator.typeRolesMode keeps every fingerprint (no redeploy).
+        var minimumTypeRolesMode = WorkloadContextValuesBuilder.MinimumTypeRolesMode(options, workload.ChartName);
+        if (minimumTypeRolesMode is not null)
+        {
+            setPart += "\n--set--\n" + WorkloadContextValuesBuilder.MinimumTypeRolesModePath + "=" + minimumTypeRolesMode;
+        }
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
@@ -358,6 +366,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     setValues[WorkloadContextValuesBuilder.MinimumWriteModePath] = minimumWriteMode;
                 }
 
+                // AB#10577: the same lower bound for the mode of the per-type writer sets - only while the cluster sets
+                // one (operator.typeRolesMode); without it nothing is passed and the chart keeps the engine default.
+                var minimumTypeRolesMode = WorkloadContextValuesBuilder.MinimumTypeRolesMode(_options, workload.ChartName);
+                if (minimumTypeRolesMode is not null)
+                {
+                    setValues[WorkloadContextValuesBuilder.MinimumTypeRolesModePath] = minimumTypeRolesMode;
+                }
+
                 // AB#4917 + AB#5350: one decision, one --set. The replica count a deploy runs with
                 // is either the hibernation pin or the live count of what is already running; two
                 // --set replicaCount= values on one command line would be resolved by argument
@@ -412,6 +428,20 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 {
                     ApplyWriteModeBound(WorkloadWriteModeBound.Violations(rendered, minimumWriteMode), minimumWriteMode,
                         workload, release);
+                }
+
+                // AB#10577: the same proof for the per-type writer sets (a chart before AB#10577 drops the bound). Also
+                // without a cluster mode: then the floor is the engine default AuditOnly, so a workload that sets its own
+                // dataPermissions.minimumTypeRolesMode (or typeRolesMode) to Off is refused (Kassandra round 1).
+                var typeRolesCheckBound = WorkloadContextValuesBuilder.TypeRolesModeCheckBound(_options, workload.ChartName);
+                if (typeRolesCheckBound is not null)
+                {
+                    ApplyWriteModeBound(
+                        WorkloadWriteModeBound.Violations(rendered, typeRolesCheckBound,
+                            WorkloadWriteModeBound.TypeRolesEnvironmentVariable,
+                            WorkloadContextValuesBuilder.MinimumTypeRolesModePath),
+                        typeRolesCheckBound, workload, release, "Type roles mode (AB#10577)",
+                        WorkloadContextValuesBuilder.MinimumTypeRolesModePath);
                 }
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
@@ -555,7 +585,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// is the cluster's own decision, and only an <c>Enforce</c> bound refuses a chart that renders no mode at all.
     /// </summary>
     private void ApplyWriteModeBound(IReadOnlyList<string> violations, string bound, WorkloadDeployedDto workload,
-        string release)
+        string release, string guard = "Default writer mode (AB#10093)",
+        string boundPath = WorkloadContextValuesBuilder.MinimumWriteModePath)
     {
         if (violations.Count == 0)
         {
@@ -564,11 +595,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         var text = string.Join("; ", violations.Take(10));
         _logger.LogError(
-            "Default writer mode: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
-            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
+            "{Guard}: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
+            guard, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
         throw new WorkloadWriteModeBoundException(
-            $"Default writer mode (AB#10093) refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
-            "version that reads dataPermissions.minimumWriteMode, or raise the workload's own mode.");
+            $"{guard} refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
+            $"version that reads {boundPath}, or raise the workload's own mode.");
     }
 
     /// <summary>

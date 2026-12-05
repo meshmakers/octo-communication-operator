@@ -283,6 +283,25 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    public async Task Fingerprint_OfAMeshAdapter_ChangesWithTheTypeRolesMode_ButNotWhileUnset()
+    {
+        // AB#10577 invariant: an operator upgrade without operator.typeRolesMode keeps every fingerprint (no redeploy);
+        // setting the mode changes the desired state of the mesh adapters (bound and projection), and of other charts
+        // only through the projected context value.
+        var adapter = Dto() with { ChartName = "octo-mesh-adapter" };
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
+        var blank = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = " " });
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "Enforce" });
+        var auditOnly = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "AuditOnly" });
+
+        await Assert.That(blank).IsEqualTo(unset);
+        await Assert.That(enforce).IsNotEqualTo(unset);
+        await Assert.That(auditOnly).IsNotEqualTo(enforce);
+        await Assert.That(WorkloadContextValuesBuilder.MinimumTypeRolesMode(new OperatorOptions(), adapter.ChartName))
+            .IsNull();
+    }
+
+    [Test]
     public async Task AfterAFailedDeploy_TheNextDispatchStartsFresh()
     {
         // The flight must be released on failure, or the workload could never be deployed again.

@@ -102,12 +102,24 @@ public static class WorkloadContextValuesBuilder
         // never lower it - the reconciler passes the cluster's mode as the lower bound with --set (MinimumWriteMode).
         // Only the three exact mode names are projected: anything else would fail the render of every adapter on the
         // cluster, and projecting nothing keeps the engine default AuditOnly.
+        var dataPermissions = new Dictionary<string, object>();
         if (IsValidDefaultWriteMode(options.DefaultWriteMode))
         {
-            root["dataPermissions"] = new Dictionary<string, object>
-            {
-                ["defaultWriteMode"] = options.DefaultWriteMode!.Trim(),
-            };
+            dataPermissions["defaultWriteMode"] = options.DefaultWriteMode!.Trim();
+        }
+
+        // AB#10577 — cluster mode of the engine's per-type writer sets (same layering and lower bound as the default
+        // writer mode, bound MinimumTypeRolesMode). Unset projects nothing; an invalid value is projected as Enforce
+        // (fail closed, as the engine takes it), never dropped to the weaker engine default.
+        var typeRolesMode = EffectiveTypeRolesMode(options);
+        if (typeRolesMode is not null)
+        {
+            dataPermissions["typeRolesMode"] = typeRolesMode;
+        }
+
+        if (dataPermissions.Count > 0)
+        {
+            root["dataPermissions"] = dataPermissions;
         }
 
         // 🔴 AB#5303 item 2 — the projection that was lost. AdapterReconciler emitted
@@ -316,6 +328,65 @@ public static class WorkloadContextValuesBuilder
         }
 
         return IsValidDefaultWriteMode(options.DefaultWriteMode) ? options.DefaultWriteMode!.Trim() : "AuditOnly";
+    }
+
+    /// <summary>Helm value path of the cluster's lower bound for the mode of the per-type writer sets (AB#10577).</summary>
+    internal const string MinimumTypeRolesModePath = "dataPermissions.minimumTypeRolesMode";
+
+    /// <summary>
+    ///     The cluster's mode of the engine's per-type writer sets (AB#10577, <see cref="OperatorOptions.TypeRolesMode"/>):
+    ///     <c>null</c> when unset or blank; <c>Off</c>, <c>AuditOnly</c> or <c>Enforce</c> as configured (case-sensitive,
+    ///     surrounding blanks ignored); <c>Enforce</c> for any other value - fail closed, as the engine takes an undefined
+    ///     mode, so a typo set outside the chart never weakens the rule (<see cref="IsInvalidTypeRolesMode"/>).
+    /// </summary>
+    internal static string? EffectiveTypeRolesMode(OperatorOptions options)
+    {
+        var value = options.TypeRolesMode?.Trim();
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        return IsValidDefaultWriteMode(value) ? value : "Enforce";
+    }
+
+    /// <summary>True when <see cref="OperatorOptions.TypeRolesMode"/> is set but not one of the three mode names.</summary>
+    internal static bool IsInvalidTypeRolesMode(OperatorOptions options) =>
+        !string.IsNullOrWhiteSpace(options.TypeRolesMode) && !IsValidDefaultWriteMode(options.TypeRolesMode);
+
+    /// <summary>
+    ///     The lower bound of the per-type writer sets' mode a workload may run with (AB#10577): the cluster's mode
+    ///     (<see cref="EffectiveTypeRolesMode"/>) for charts that read <see cref="MinimumTypeRolesModePath"/>, passed with
+    ///     <c>--set</c> so neither the workload's <c>ValuesYaml</c> nor a ValueOverride can lower it. <c>null</c> - no
+    ///     bound, nothing passed - when the cluster sets no mode (the chart then keeps the engine default as its floor
+    ///     and no workload changes) or for charts that do not read the bound.
+    /// </summary>
+    internal static string? MinimumTypeRolesMode(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMinimumWriteMode.Contains(chartName))
+        {
+            return null;
+        }
+
+        return EffectiveTypeRolesMode(options);
+    }
+
+    /// <summary>
+    ///     The mode the rendered release of a mesh adapter must at least run for the per-type writer sets (AB#10577,
+    ///     Kassandra round 1 on the adapter chart): the cluster's bound (<see cref="MinimumTypeRolesMode"/>), or the engine
+    ///     default <c>AuditOnly</c> when the cluster sets none. Without a <c>--set</c> bound the chart takes a
+    ///     <c>dataPermissions.minimumTypeRolesMode</c> from the workload's own values; this floor refuses such a release
+    ///     when it renders <c>Off</c>, without changing the command line or the fingerprint of any workload. <c>null</c>
+    ///     for charts that do not read the bound.
+    /// </summary>
+    internal static string? TypeRolesModeCheckBound(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMinimumWriteMode.Contains(chartName))
+        {
+            return null;
+        }
+
+        return EffectiveTypeRolesMode(options) ?? "AuditOnly";
     }
 
     /// <summary>
