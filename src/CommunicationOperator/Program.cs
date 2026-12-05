@@ -149,6 +149,9 @@ try
     // https-unless-cluster-internal rule; such a value is not projected into the workloads.
     // The registration lives in AddAssetRepositoryUriStartupCheck; a source guard test pins this call.
     builder.Services.AddAssetRepositoryUriStartupCheck();
+    // AB#10577 - one WARN at startup when Operator:TypeRolesMode is set to an unknown value, which the operator takes as
+    // Enforce (fail closed). A source guard test pins this call.
+    builder.Services.AddTypeRolesModeStartupCheck();
     builder.Services.AddSingleton<IServiceClientAccessToken, ServiceClientAccessToken>();
     builder.Services
         .AddSingleton<IConfigureOptions<AuthenticatorOptions>, ConfigureOperatorAuthenticatorOptions>();

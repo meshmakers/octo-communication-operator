@@ -505,6 +505,107 @@ internal class WorkloadContextValuesBuilderTests
     }
 
     [Test]
+    [Arguments("Off")]
+    [Arguments("AuditOnly")]
+    [Arguments("Enforce")]
+    [Arguments(" Enforce ")]
+    public async Task Build_TypeRolesMode_EmitsNestedKey(string value)
+    {
+        // AB#10577: the cluster's mode of the per-type writer sets reaches every workload as dataPermissions.typeRolesMode.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions { TypeRolesMode = value });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).Contains("\"dataPermissions\":");
+        await Assert.That(yaml!).Contains($"\"typeRolesMode\": \"{value.Trim()}\"");
+        await Assert.That(yaml!).DoesNotContain("defaultWriteMode");
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("   ")]
+    public async Task Build_TypeRolesModeUnset_EmitsNoKey(string? value)
+    {
+        // AB#10577 invariant: the default renders exactly today's values - no dataPermissions key at all.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            ReportingServiceUri = "http://octo-reporting.octo.svc.cluster.local",
+            TypeRolesMode = value,
+        });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).DoesNotContain("dataPermissions");
+        await Assert.That(yaml!).DoesNotContain("typeRolesMode");
+    }
+
+    [Test]
+    [Arguments("enforce")]
+    [Arguments("ENFORCE")]
+    [Arguments("LogOnly")]
+    [Arguments("true")]
+    [Arguments("off")]
+    [Arguments("Enforce; Off")]
+    public async Task Build_TypeRolesModeInvalid_ProjectsEnforce(string value)
+    {
+        // AB#10577 abuse case: a typo set outside the chart (e.g. "off") must never fall back to a weaker mode; the
+        // operator takes it as Enforce, as the engine takes an undefined mode.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions { TypeRolesMode = value });
+
+        await Assert.That(yaml!).Contains("\"typeRolesMode\": \"Enforce\"");
+        await Assert.That(WorkloadContextValuesBuilder.IsInvalidTypeRolesMode(new OperatorOptions { TypeRolesMode = value }))
+            .IsTrue();
+    }
+
+    [Test]
+    public async Task Build_BothModes_ShareOneDataPermissionsMap()
+    {
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions
+        {
+            DefaultWriteMode = "AuditOnly",
+            TypeRolesMode = "Enforce",
+        });
+
+        await Assert.That(yaml!).Contains("\"defaultWriteMode\": \"AuditOnly\"");
+        await Assert.That(yaml!).Contains("\"typeRolesMode\": \"Enforce\"");
+        await Assert.That(yaml!.Split("\"dataPermissions\"").Length - 1).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("Off", "Off")]
+    [Arguments("AuditOnly", "AuditOnly")]
+    [Arguments("Enforce", "Enforce")]
+    [Arguments(" Enforce ", "Enforce")]
+    [Arguments(null, null)]
+    [Arguments("", null)]
+    [Arguments("  ", null)]
+    [Arguments("enforce", "Enforce")]
+    [Arguments("off", "Enforce")]
+    [Arguments("LogOnly", "Enforce")]
+    public async Task MinimumTypeRolesMode_MeshAdapter_IsTheClusterModeEnforceOnInvalidOrNone(string? clusterMode,
+        string? expected)
+    {
+        // AB#10577: the cluster's mode is the lower bound of every mesh adapter; unset passes no bound (no workload
+        // changes, the chart keeps the engine default as its floor); an invalid value binds Enforce (fail closed).
+        var bound = WorkloadContextValuesBuilder.MinimumTypeRolesMode(
+            new OperatorOptions { TypeRolesMode = clusterMode }, "octo-mesh-adapter");
+
+        await Assert.That(bound).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("voest-app")]
+    [Arguments("octo-mesh-adapter-fork")]
+    [Arguments("OCTO-MESH-ADAPTER")]
+    public async Task MinimumTypeRolesMode_OtherCharts_PassNoBound(string? chartName)
+    {
+        var bound = WorkloadContextValuesBuilder.MinimumTypeRolesMode(
+            new OperatorOptions { TypeRolesMode = "Enforce" }, chartName);
+
+        await Assert.That(bound).IsNull();
+    }
+
+    [Test]
     public async Task Build_AuthUri_EmitsTopLevelKey()
     {
         var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions

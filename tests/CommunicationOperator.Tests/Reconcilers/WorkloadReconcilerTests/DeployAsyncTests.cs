@@ -520,6 +520,156 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
+    // AB#10577: the mode of the per-type writer sets follows the default writer mode's lower bound, but only while the
+    // cluster sets one (operator.typeRolesMode).
+    private void RenderAdapterWithTypeRolesMode(string? typeRolesMode) =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                (typeRolesMode is null
+                    ? string.Empty
+                    : $"            - name: {WorkloadWriteModeBound.TypeRolesEnvironmentVariable}\n              value: \"{typeRolesMode}\"\n"),
+                []));
+
+    [Test]
+    [Arguments("Enforce", "Off")]
+    [Arguments("Enforce", "AuditOnly")]
+    [Arguments("AuditOnly", "Off")]
+    public async Task DeployAsync_MeshAdapter_PassesClusterTypeRolesModeAsLowerBoundOverWorkloadValues(
+        string clusterMode, string workloadMode)
+    {
+        // AB#10577 abuse case: a workload tries to lower the per-type writer sets below the cluster's mode through both
+        // of its own layers, also on the bound's own path; the bound travels with --set and wins.
+        Options.TypeRolesMode = clusterMode;
+        RenderAdapterWithTypeRolesMode(clusterMode);
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "dataPermissions.typeRolesMode", Value = workloadMode },
+            new ValueOverrideDto { Path = "dataPermissions.minimumTypeRolesMode", Value = "Off" },
+        }) with
+        {
+            ChartName = "octo-mesh-adapter",
+            ValuesYaml = $"dataPermissions:\n  typeRolesMode: \"{workloadMode}\"\n  minimumTypeRolesMode: \"Off\"\n",
+        };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set =>
+                set.ContainsKey("dataPermissions.minimumTypeRolesMode") &&
+                set["dataPermissions.minimumTypeRolesMode"] == clusterMode),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_MeshAdapterWithoutClusterTypeRolesMode_PassesNoTypeRolesBound()
+    {
+        // AB#10577 invariant: the default changes nothing - no bound is passed and nothing is judged.
+        RenderAdapterWithTypeRolesMode(null);
+        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("AuditOnly")]
+    [Arguments("Off")]
+    public async Task DeployAsync_EnforceTypeRolesCluster_RenderedAdapterBelowTheBound_IsRefusedBeforeSecretAndInstall(
+        string? renderedMode)
+    {
+        // AB#10577 abuse case: a workload pins an adapter chart that drops dataPermissions.minimumTypeRolesMode (renders
+        // no mode or a lower one); the rendered release is refused before any secret or install.
+        Options.TypeRolesMode = "Enforce";
+        RenderAdapterWithTypeRolesMode(renderedMode);
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "secrets.x", Value = "s", IsSecret = true },
+        }) with { ChartName = "octo-mesh-adapter" };
+
+        var ex = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(ex!.Message).Contains("Type roles mode (AB#10577)");
+        await Assert.That(ex.Message).Contains("dataPermissions.minimumTypeRolesMode");
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_AuditOnlyTypeRolesCluster_RenderedOff_IsRefused()
+    {
+        Options.TypeRolesMode = "AuditOnly";
+        RenderAdapterWithTypeRolesMode("Off");
+        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+
+        await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+    }
+
+    [Test]
+    public async Task DeployAsync_InvalidTypeRolesMode_BindsEnforce()
+    {
+        // AB#10577 abuse case: a typo set outside the chart never weakens the bound (fail closed).
+        Options.TypeRolesMode = "off";
+        RenderAdapterWithTypeRolesMode("Enforce");
+        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set =>
+                set.ContainsKey("dataPermissions.minimumTypeRolesMode") &&
+                set["dataPermissions.minimumTypeRolesMode"] == "Enforce"),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_EnforceTypeRolesCluster_RenderedAdapterAtTheBound_Installs()
+    {
+        Options.TypeRolesMode = "Enforce";
+        RenderAdapterWithTypeRolesMode("Enforce");
+        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task DeployAsync_OtherChart_PassesNoTypeRolesBound()
+    {
+        Options.TypeRolesMode = "Enforce";
+        RenderAdapterWithTypeRolesMode(null);
+
+        await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
     [Test]
     public async Task DeployAsync_NotHibernated_DoesNotSetReplicaCount()
     {

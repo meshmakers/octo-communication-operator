@@ -39,10 +39,23 @@ public static class WorkloadWriteModeBound
         _ => -1
     };
 
+    /// <summary>The variable of the per-type writer sets' mode (AB#10577, DataPermissions:DefaultWriters:TypeRolesMode).</summary>
+    public const string TypeRolesEnvironmentVariable = "OCTO_DATAPERMISSIONS__DEFAULTWRITERS__TYPEROLESMODE";
+
     /// <summary>
-    ///     The reasons the rendered release does not run at least <paramref name="bound" />; empty when it does.
+    ///     The reasons the rendered release does not run at least <paramref name="bound" /> of the default writer mode;
+    ///     empty when it does.
     /// </summary>
-    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound)
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound) =>
+        Violations(rendered, bound, EnvironmentVariable, "dataPermissions.minimumWriteMode");
+
+    /// <summary>
+    ///     The reasons the rendered release does not run at least <paramref name="bound" /> in
+    ///     <paramref name="environmentVariable" /> (AB#10577: the same proof for the mode of the per-type writer sets, whose
+    ///     engine default is AuditOnly too); <paramref name="boundPath" /> names the Helm value of the bound in the reasons.
+    /// </summary>
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound,
+        string environmentVariable, string boundPath)
     {
         var boundRank = Rank(bound);
         if (boundRank <= 0)
@@ -75,53 +88,53 @@ public static class WorkloadWriteModeBound
                 containers++;
                 var containerName = Scalar(container, "name") ?? "?";
                 var where = $"{kind} '{name}', container '{containerName}'";
-                var verdict = Judge(container, boundRank);
+                var verdict = Judge(container, boundRank, environmentVariable);
                 if (verdict != null)
                 {
                     violations.Add($"{where} {verdict}; the cluster's lower bound is {bound} (a chart version without " +
-                                   "dataPermissions.minimumWriteMode, or a mode the workload set lower)");
+                                   $"{boundPath}, or a mode the workload set lower)");
                 }
             }
         }
 
         if (containers == 0 && boundRank == Rank("Enforce"))
         {
-            violations.Add($"the release renders no container that carries {EnvironmentVariable}, so the lower bound " +
+            violations.Add($"the release renders no container that carries {environmentVariable}, so the lower bound " +
                            $"{bound} cannot be proven");
         }
 
         return violations;
     }
 
-    private static string? Judge(YamlMappingNode container, int boundRank)
+    private static string? Judge(YamlMappingNode container, int boundRank, string environmentVariable)
     {
         YamlMappingNode? entry = null;
         if (Child(container, "env") is YamlSequenceNode env)
         {
             entry = env.Children.OfType<YamlMappingNode>()
-                .LastOrDefault(e => Scalar(e, "name") == EnvironmentVariable);
+                .LastOrDefault(e => Scalar(e, "name") == environmentVariable);
         }
 
         if (entry == null)
         {
             if (boundRank >= Rank("Enforce"))
             {
-                return $"has no {EnvironmentVariable} and runs the engine default AuditOnly";
+                return $"has no {environmentVariable} and runs the engine default AuditOnly";
             }
 
             return Child(container, "envFrom") != null
-                ? $"has no {EnvironmentVariable} but reads envFrom, which could set it lower"
+                ? $"has no {environmentVariable} but reads envFrom, which could set it lower"
                 : null;
         }
 
         if (Child(entry, "valueFrom") != null)
         {
-            return $"takes {EnvironmentVariable} from valueFrom, which the operator cannot read";
+            return $"takes {environmentVariable} from valueFrom, which the operator cannot read";
         }
 
         var value = Scalar(entry, "value");
         var rank = Rank(value);
-        return rank >= boundRank ? null : $"runs {EnvironmentVariable}='{value}'";
+        return rank >= boundRank ? null : $"runs {environmentVariable}='{value}'";
     }
 
     private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
