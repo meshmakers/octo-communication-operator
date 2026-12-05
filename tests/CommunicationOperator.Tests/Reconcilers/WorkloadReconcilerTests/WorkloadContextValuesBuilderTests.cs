@@ -603,6 +603,21 @@ internal class WorkloadContextValuesBuilderTests
             new OperatorOptions { TypeRolesMode = "Enforce" }, chartName);
 
         await Assert.That(bound).IsNull();
+        await Assert.That(WorkloadContextValuesBuilder.TypeRolesModeCheckBound(
+            new OperatorOptions { TypeRolesMode = "Enforce" }, chartName)).IsNull();
+    }
+
+    [Test]
+    [Arguments(null, "AuditOnly")]
+    [Arguments("", "AuditOnly")]
+    [Arguments("Off", "Off")]
+    [Arguments("Enforce", "Enforce")]
+    [Arguments("off", "Enforce")]
+    public async Task TypeRolesModeCheckBound_MeshAdapter_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
+    {
+        // AB#10577: the rendered release is always checked - against the cluster's mode, else the engine default.
+        await Assert.That(WorkloadContextValuesBuilder.TypeRolesModeCheckBound(
+            new OperatorOptions { TypeRolesMode = clusterMode }, "octo-mesh-adapter")).IsEqualTo(expected);
     }
 
     [Test]

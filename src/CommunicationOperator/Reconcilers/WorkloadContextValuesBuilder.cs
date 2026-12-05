@@ -372,6 +372,24 @@ public static class WorkloadContextValuesBuilder
     }
 
     /// <summary>
+    ///     The mode the rendered release of a mesh adapter must at least run for the per-type writer sets (AB#10577,
+    ///     Kassandra round 1 on the adapter chart): the cluster's bound (<see cref="MinimumTypeRolesMode"/>), or the engine
+    ///     default <c>AuditOnly</c> when the cluster sets none. Without a <c>--set</c> bound the chart takes a
+    ///     <c>dataPermissions.minimumTypeRolesMode</c> from the workload's own values; this floor refuses such a release
+    ///     when it renders <c>Off</c>, without changing the command line or the fingerprint of any workload. <c>null</c>
+    ///     for charts that do not read the bound.
+    /// </summary>
+    internal static string? TypeRolesModeCheckBound(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMinimumWriteMode.Contains(chartName))
+        {
+            return null;
+        }
+
+        return EffectiveTypeRolesMode(options) ?? "AuditOnly";
+    }
+
+    /// <summary>
     ///     True for the URL form the mesh adapter and its chart accept for the LLM gateway (AB#8452): an
     ///     absolute http or https URL with a host and no user info, query or fragment (surrounding blanks ignored). The scheme
     ///     must be written in lower case, because the chart checks the value with the case-sensitive regex

@@ -229,9 +229,10 @@ public class OperatorOptions
     /// <c>OCTO_DATAPERMISSIONS__DEFAULTWRITERS__TYPEROLESMODE</c>, and passes it as every mesh adapter's lower bound
     /// (<c>--set dataPermissions.minimumTypeRolesMode</c>): a per-adapter ValueOverride (Path
     /// <c>dataPermissions.typeRolesMode</c>) may raise the mode, never lower it. Empty (the default) projects nothing and
-    /// passes no bound - the adapters keep the engine default <c>AuditOnly</c> and no workload changes. Any other value
-    /// is taken as <c>Enforce</c> (fail closed, as the engine does) and logged at start; the operator chart refuses it at
-    /// render time. Setting or changing it changes the desired state of every mesh adapter, so each is redeployed once.
+    /// passes no bound - the adapters keep the engine default <c>AuditOnly</c> and no workload changes; a rendered mesh
+    /// adapter release below <c>AuditOnly</c> is still refused. Any other value is taken as <c>Enforce</c> (fail closed, as
+    /// the engine does) and logged at start; the operator chart refuses it at render time. Setting or changing it changes
+    /// the context values of every workload (of every chart), so each is redeployed once.
     /// </summary>
     public string? TypeRolesMode { get; set; }
 

@@ -611,6 +611,46 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    public async Task DeployAsync_NoClusterTypeRolesMode_WorkloadBoundOff_IsRefused()
+    {
+        // AB#10577 abuse case (Kassandra round 1, adapter chart): without a cluster mode the operator passes no --set, so
+        // the chart takes the workload's own dataPermissions.minimumTypeRolesMode "Off" and renders Off. The rendered
+        // release is checked against the engine default AuditOnly and refused.
+        RenderAdapterWithTypeRolesMode("Off");
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "dataPermissions.minimumTypeRolesMode", Value = "Off" },
+            new ValueOverrideDto { Path = "dataPermissions.typeRolesMode", Value = "Off" },
+        }) with { ChartName = "octo-mesh-adapter" };
+
+        var ex = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(ex!.Message).Contains("Type roles mode (AB#10577)");
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_NoClusterTypeRolesMode_WorkloadRaisesToEnforce_Installs()
+    {
+        // Raising stays allowed without a cluster mode.
+        RenderAdapterWithTypeRolesMode("Enforce");
+        var dto = BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "dataPermissions.typeRolesMode", Value = "Enforce" },
+        }) with { ChartName = "octo-mesh-adapter" };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task DeployAsync_AuditOnlyTypeRolesCluster_RenderedOff_IsRefused()
     {
         Options.TypeRolesMode = "AuditOnly";

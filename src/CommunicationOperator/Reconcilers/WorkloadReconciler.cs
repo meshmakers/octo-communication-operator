@@ -430,14 +430,17 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload, release);
                 }
 
-                // AB#10577: the same proof for the per-type writer sets (a chart before AB#10577 drops the bound).
-                if (minimumTypeRolesMode is not null)
+                // AB#10577: the same proof for the per-type writer sets (a chart before AB#10577 drops the bound). Also
+                // without a cluster mode: then the floor is the engine default AuditOnly, so a workload that sets its own
+                // dataPermissions.minimumTypeRolesMode (or typeRolesMode) to Off is refused (Kassandra round 1).
+                var typeRolesCheckBound = WorkloadContextValuesBuilder.TypeRolesModeCheckBound(_options, workload.ChartName);
+                if (typeRolesCheckBound is not null)
                 {
                     ApplyWriteModeBound(
-                        WorkloadWriteModeBound.Violations(rendered, minimumTypeRolesMode,
+                        WorkloadWriteModeBound.Violations(rendered, typeRolesCheckBound,
                             WorkloadWriteModeBound.TypeRolesEnvironmentVariable,
                             WorkloadContextValuesBuilder.MinimumTypeRolesModePath),
-                        minimumTypeRolesMode, workload, release, "Type roles mode (AB#10577)",
+                        typeRolesCheckBound, workload, release, "Type roles mode (AB#10577)",
                         WorkloadContextValuesBuilder.MinimumTypeRolesModePath);
                 }
 
