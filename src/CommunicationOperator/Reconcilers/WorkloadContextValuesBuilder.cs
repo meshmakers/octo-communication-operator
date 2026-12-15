@@ -122,6 +122,31 @@ public static class WorkloadContextValuesBuilder
             root["dataPermissions"] = dataPermissions;
         }
 
+        // AB#11141 — cluster mode and caps of the node read guard. Lowest layer: a per-adapter ValueOverride (Path
+        // runtimeReadGuard.*) may set other caps and raise the mode, never lower it - the reconciler passes the cluster's
+        // mode as the lower bound with --set (MinimumReadMode). Only the three exact mode names and whole numbers from 1
+        // are projected; unset or anything else projects nothing, so the adapters keep their chart defaults.
+        var runtimeReadGuard = new Dictionary<string, object>();
+        if (IsValidReadGuardMode(options.RuntimeReadGuardMode))
+        {
+            runtimeReadGuard["mode"] = options.RuntimeReadGuardMode!.Trim();
+        }
+
+        if (options.RuntimeReadGuardDefaultTake is > 0)
+        {
+            runtimeReadGuard["defaultTake"] = options.RuntimeReadGuardDefaultTake.Value;
+        }
+
+        if (options.RuntimeReadGuardMaxResultTake is > 0)
+        {
+            runtimeReadGuard["maxResultTake"] = options.RuntimeReadGuardMaxResultTake.Value;
+        }
+
+        if (runtimeReadGuard.Count > 0)
+        {
+            root["runtimeReadGuard"] = runtimeReadGuard;
+        }
+
         // 🔴 AB#5303 item 2 — the projection that was lost. AdapterReconciler emitted
         // OCTO_ADAPTER__IGNORECERTIFICATEVALIDATION into the pod's environment until it was deleted
         // with the move to Helm (028739e, 2026-05-13); the chart never grew an equivalent, and a
@@ -328,6 +353,41 @@ public static class WorkloadContextValuesBuilder
         }
 
         return IsValidDefaultWriteMode(options.DefaultWriteMode) ? options.DefaultWriteMode!.Trim() : "AuditOnly";
+    }
+
+    /// <summary>
+    ///     True for the node read guard modes the operator projects (AB#11141): <c>Off</c>, <c>Warn</c> or <c>Enforce</c>,
+    ///     case-sensitive (surrounding blanks ignored), the values the operator chart accepts.
+    /// </summary>
+    internal static bool IsValidReadGuardMode(string? value) =>
+        value?.Trim() is "Off" or "Warn" or "Enforce";
+
+    /// <summary>Helm value path of the cluster's lower bound for the node read guard mode (AB#11141).</summary>
+    internal const string MinimumReadModePath = "runtimeReadGuard.minimumMode";
+
+    /// <summary>
+    ///     Charts that read <see cref="MinimumReadModePath"/> (AB#11141): the adapters whose node reads the read guard
+    ///     governs. Separate from <see cref="ChartsReadingMinimumWriteMode"/>, which changes with AB#11143.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ChartsReadingMinimumReadMode =
+        new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter", "octo-eda-adapter" };
+
+    /// <summary>
+    ///     The lower bound of the node read guard mode a workload may run with (AB#11141): the cluster's mode
+    ///     (<see cref="OperatorOptions.RuntimeReadGuardMode"/>) for the charts in
+    ///     <see cref="ChartsReadingMinimumReadMode"/>, passed with <c>--set</c>, which beats every values file, so neither
+    ///     the workload's <c>ValuesYaml</c> nor a ValueOverride can lower it; the chart runs the higher of this bound and
+    ///     <c>runtimeReadGuard.mode</c> (order Off &lt; Warn &lt; Enforce). <c>null</c> - no bound, nothing passed - when
+    ///     the cluster sets no valid mode (no workload changes) or for charts outside the list.
+    /// </summary>
+    internal static string? MinimumReadMode(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMinimumReadMode.Contains(chartName))
+        {
+            return null;
+        }
+
+        return IsValidReadGuardMode(options.RuntimeReadGuardMode) ? options.RuntimeReadGuardMode!.Trim() : null;
     }
 
     /// <summary>Helm value path of the cluster's lower bound for the mode of the per-type writer sets (AB#10577).</summary>

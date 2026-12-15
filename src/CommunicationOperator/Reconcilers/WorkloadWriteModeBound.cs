@@ -55,9 +55,41 @@ public static class WorkloadWriteModeBound
     ///     engine default is AuditOnly too); <paramref name="boundPath" /> names the Helm value of the bound in the reasons.
     /// </summary>
     public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound,
-        string environmentVariable, string boundPath)
+        string environmentVariable, string boundPath) =>
+        Violations(rendered, bound, environmentVariable, boundPath, Rank, "AuditOnly");
+
+    /// <summary>The variable the node read guard reads its mode from (octo-construction-kit-engine RuntimeReadGuard:Mode).</summary>
+    public const string ReadGuardEnvironmentVariable = "OCTO_RUNTIMEREADGUARD__MODE";
+
+    /// <summary>
+    ///     Rank of a node read guard mode as the engine reads it (AB#11141): <c>Off</c> &lt; <c>Warn</c> &lt;
+    ///     <c>Enforce</c>, case ignored, surrounding blanks ignored; any other text runs as the engine default <c>Warn</c>
+    ///     (RuntimeReadGuardOptions logs it and runs Warn), so it ranks as Warn.
+    /// </summary>
+    public static int ReadGuardRank(string? mode)
     {
-        var boundRank = Rank(bound);
+        var text = mode?.Trim();
+        if (string.Equals(text, "Off", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        return string.Equals(text, "Enforce", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+    }
+
+    /// <summary>
+    ///     AB#11141: the reasons the rendered release does not run at least <paramref name="bound" /> of the node read
+    ///     guard mode (<see cref="ReadGuardEnvironmentVariable" />, engine default Warn); empty when it does. A bound
+    ///     <c>Warn</c> refuses an explicit <c>Off</c> (and a <c>valueFrom</c>/<c>envFrom</c> it cannot read), a bound
+    ///     <c>Enforce</c> also a container without the variable.
+    /// </summary>
+    public static IReadOnlyList<string> ReadGuardViolations(HelmRenderedRelease? rendered, string bound) =>
+        Violations(rendered, bound, ReadGuardEnvironmentVariable, "runtimeReadGuard.minimumMode", ReadGuardRank, "Warn");
+
+    private static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string bound,
+        string environmentVariable, string boundPath, Func<string?, int> rank, string engineDefault)
+    {
+        var boundRank = rank(bound);
         if (boundRank <= 0)
         {
             return [];
@@ -66,8 +98,8 @@ public static class WorkloadWriteModeBound
         var violations = new List<string>();
         if (rendered == null)
         {
-            // Without a manifest only the engine default AuditOnly can be assumed - enough for an AuditOnly bound.
-            if (boundRank >= Rank("Enforce"))
+            // Without a manifest only the engine default can be assumed - enough for a bound below Enforce.
+            if (boundRank >= 2)
             {
                 violations.Add("helm returned no rendered release, so the lower bound Enforce cannot be proven");
             }
@@ -88,7 +120,7 @@ public static class WorkloadWriteModeBound
                 containers++;
                 var containerName = Scalar(container, "name") ?? "?";
                 var where = $"{kind} '{name}', container '{containerName}'";
-                var verdict = Judge(container, boundRank, environmentVariable);
+                var verdict = Judge(container, boundRank, environmentVariable, rank, engineDefault);
                 if (verdict != null)
                 {
                     violations.Add($"{where} {verdict}; the cluster's lower bound is {bound} (a chart version without " +
@@ -97,7 +129,7 @@ public static class WorkloadWriteModeBound
             }
         }
 
-        if (containers == 0 && boundRank == Rank("Enforce"))
+        if (containers == 0 && boundRank >= 2)
         {
             violations.Add($"the release renders no container that carries {environmentVariable}, so the lower bound " +
                            $"{bound} cannot be proven");
@@ -106,7 +138,8 @@ public static class WorkloadWriteModeBound
         return violations;
     }
 
-    private static string? Judge(YamlMappingNode container, int boundRank, string environmentVariable)
+    private static string? Judge(YamlMappingNode container, int boundRank, string environmentVariable,
+        Func<string?, int> rank, string engineDefault)
     {
         YamlMappingNode? entry = null;
         if (Child(container, "env") is YamlSequenceNode env)
@@ -117,9 +150,9 @@ public static class WorkloadWriteModeBound
 
         if (entry == null)
         {
-            if (boundRank >= Rank("Enforce"))
+            if (boundRank >= 2)
             {
-                return $"has no {environmentVariable} and runs the engine default AuditOnly";
+                return $"has no {environmentVariable} and runs the engine default {engineDefault}";
             }
 
             return Child(container, "envFrom") != null
@@ -133,8 +166,7 @@ public static class WorkloadWriteModeBound
         }
 
         var value = Scalar(entry, "value");
-        var rank = Rank(value);
-        return rank >= boundRank ? null : $"runs {environmentVariable}='{value}'";
+        return rank(value) >= boundRank ? null : $"runs {environmentVariable}='{value}'";
     }
 
     private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,

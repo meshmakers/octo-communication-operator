@@ -237,6 +237,35 @@ public class OperatorOptions
     public string? TypeRolesMode { get; set; }
 
     /// <summary>
+    /// Mode of the node read guard in the workloads of this cluster (AB#11141, octo-construction-kit-engine
+    /// <c>RuntimeReadGuard:Mode</c>, read by the mesh adapter's node reads): <c>Off</c>, <c>Warn</c> or <c>Enforce</c>,
+    /// written exactly so. When set, the operator injects it into each workload's Helm values as
+    /// <c>runtimeReadGuard.mode</c> (lowest layer), which the adapter charts render as <c>OCTO_RUNTIMEREADGUARD__MODE</c>,
+    /// and passes it as the lower bound of the charts in
+    /// <see cref="Reconcilers.WorkloadContextValuesBuilder.ChartsReadingMinimumReadMode"/> (<c>--set
+    /// runtimeReadGuard.minimumMode</c>, which no values file overrides): a per-adapter ValueOverride (Path
+    /// <c>runtimeReadGuard.mode</c>) may raise the mode (order Off &lt; Warn &lt; Enforce), never lower it. Empty (the
+    /// default) or any other value projects nothing and passes no bound: the adapters keep their chart default
+    /// <c>Warn</c>. The operator chart refuses any other value at render time. Setting or changing it changes the
+    /// desired state of every workload, so each is redeployed once.
+    /// </summary>
+    public string? RuntimeReadGuardMode { get; set; }
+
+    /// <summary>
+    /// Cluster default of the node read cap's <c>defaultTake</c> (AB#11141; the take of a node read without take). When
+    /// it is a whole number from 1 to 2147483647, the operator injects it into each workload's Helm values as
+    /// <c>runtimeReadGuard.defaultTake</c> (lowest layer: a per-adapter ValueOverride still sets another cap). Unset (the
+    /// default) or anything below 1 projects nothing, so the adapters cap nothing.
+    /// </summary>
+    public int? RuntimeReadGuardDefaultTake { get; set; }
+
+    /// <summary>
+    /// Cluster default of the node read cap's <c>maxResultTake</c> (AB#11141; the largest take a node read may have).
+    /// Projected as <c>runtimeReadGuard.maxResultTake</c> by the same rules as <see cref="RuntimeReadGuardDefaultTake"/>.
+    /// </summary>
+    public int? RuntimeReadGuardMaxResultTake { get; set; }
+
+    /// <summary>
     /// Public URI of the identity service issuing the access tokens that
     /// secured trigger nodes accept. When set, the operator injects this into
     /// each workload's Helm values as <c>authUri</c>. This must be the public
