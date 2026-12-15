@@ -7,7 +7,7 @@ using NSubstitute;
 namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
 
 /// <summary>
-///     AB#11141: platform operators set the node read guard mode and caps once per cluster
+///     Platform operators set the node read guard mode and caps once per cluster
 ///     (<c>operator.runtimeReadGuardMode</c>, <c>…DefaultTake</c>, <c>…MaxResultTake</c>). The values reach every workload
 ///     as the lowest layer <c>runtimeReadGuard.*</c>; the mode is also the lower bound
 ///     <c>--set runtimeReadGuard.minimumMode</c> of the adapter charts in
@@ -210,7 +210,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
     {
         await Assert.That(WorkloadContextValuesBuilder.ChartsReadingMinimumReadMode.OrderBy(c => c, StringComparer.Ordinal))
             .IsEquivalentTo(new[] { "octo-eda-adapter", "octo-mesh-adapter" });
-        // A list of its own: the read guard list is not the writer list object (AB#11143 changed that one separately).
+        // A list of its own: the read guard list is not the writer list object (the writer list is changed separately).
         await Assert.That(ReferenceEquals(WorkloadContextValuesBuilder.ChartsReadingMinimumReadMode,
             WorkloadContextValuesBuilder.ChartsReadingMinimumWriteMode)).IsFalse();
     }
@@ -326,7 +326,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
         var ex = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
             .Throws<WorkloadWriteModeBoundException>();
 
-        await Assert.That(ex!.Message).Contains("Read guard mode (AB#11141)");
+        await Assert.That(ex!.Message).Contains("Read guard mode");
         await Assert.That(ex.Message).Contains(BoundPath);
         await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
         await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,

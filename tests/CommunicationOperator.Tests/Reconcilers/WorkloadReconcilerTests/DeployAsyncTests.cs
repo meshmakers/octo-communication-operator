@@ -394,7 +394,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     public async Task DeployAsync_EngineAdapter_PassesClusterWriteModeAsLowerBoundOverWorkloadValues(
         string chart, string clusterMode, string workloadMode)
     {
-        // AB#11143: the EDA adapter hosts the runtime engine too, so the same bound reaches its chart.
+        // The EDA adapter hosts the runtime engine too, so the same bound reaches its chart.
         // AB#10093, Odin's decision 6720715: a workload may not lower the default writer mode below the cluster's.
         // The workload tries both of its own layers (ValuesYaml and a ValueOverride), also on the bound's own path;
         // the bound travels with --set, which helm applies after every -f file, so the workload cannot reach it.
@@ -448,7 +448,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     public async Task DeployAsync_EnforceCluster_RenderedAdapterBelowTheBound_IsRefusedBeforeSecretAndInstall(
         string chart, string? renderedMode)
     {
-        // AB#11143: an EDA chart released before it renders no mode; under an Enforce cluster it is refused as well.
+        // An EDA chart released before it renders no mode; under an Enforce cluster it is refused as well.
         // Kassandra round 1, finding 1: the workload pins a chart version that does not read the bound (renders no mode
         // or its own lower one). The --set alone would be dropped without an error; the rendered release is refused.
         Options.DefaultWriteMode = "Enforce";

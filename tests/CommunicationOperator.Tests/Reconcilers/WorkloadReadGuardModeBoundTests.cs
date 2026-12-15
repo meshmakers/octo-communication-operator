@@ -4,7 +4,7 @@ using Meshmakers.Octo.Communication.Operator.Reconcilers;
 namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers;
 
 /// <summary>
-///     AB#11141: the lower bound of the node read guard mode must be proven on the rendered release - an adapter chart
+///     The lower bound of the node read guard mode must be proven on the rendered release - an adapter chart
 ///     version that does not read <c>runtimeReadGuard.minimumMode</c> drops the operator's <c>--set</c> without an error.
 ///     The engine reads <c>OCTO_RUNTIMEREADGUARD__MODE</c> case-insensitively and runs any other text as Warn.
 /// </summary>

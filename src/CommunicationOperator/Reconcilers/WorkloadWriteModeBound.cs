@@ -62,7 +62,7 @@ public static class WorkloadWriteModeBound
     public const string ReadGuardEnvironmentVariable = "OCTO_RUNTIMEREADGUARD__MODE";
 
     /// <summary>
-    ///     Rank of a node read guard mode as the engine reads it (AB#11141): <c>Off</c> &lt; <c>Warn</c> &lt;
+    ///     Rank of a node read guard mode as the engine reads it: <c>Off</c> &lt; <c>Warn</c> &lt;
     ///     <c>Enforce</c>, case ignored, surrounding blanks ignored; any other text runs as the engine default <c>Warn</c>
     ///     (RuntimeReadGuardOptions logs it and runs Warn), so it ranks as Warn.
     /// </summary>
@@ -78,7 +78,7 @@ public static class WorkloadWriteModeBound
     }
 
     /// <summary>
-    ///     AB#11141: the reasons the rendered release does not run at least <paramref name="bound" /> of the node read
+    ///     The reasons the rendered release does not run at least <paramref name="bound" /> of the node read
     ///     guard mode (<see cref="ReadGuardEnvironmentVariable" />, engine default Warn); empty when it does. A bound
     ///     <c>Warn</c> refuses an explicit <c>Off</c> (and a <c>valueFrom</c>/<c>envFrom</c> it cannot read), a bound
     ///     <c>Enforce</c> also a container without the variable.

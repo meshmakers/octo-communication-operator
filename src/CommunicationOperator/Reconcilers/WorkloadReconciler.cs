@@ -237,7 +237,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--set--\n" + WorkloadContextValuesBuilder.MinimumTypeRolesModePath + "=" + minimumTypeRolesMode;
         }
 
-        // AB#11141: the same for the lower bound of the node read guard mode; absent while the cluster sets no mode.
+        // The same for the lower bound of the node read guard mode; absent while the cluster sets no mode.
         var minimumReadMode = WorkloadContextValuesBuilder.MinimumReadMode(options, workload.ChartName);
         if (minimumReadMode is not null)
         {
@@ -381,7 +381,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     setValues[WorkloadContextValuesBuilder.MinimumTypeRolesModePath] = minimumTypeRolesMode;
                 }
 
-                // AB#11141: the lower bound of the node read guard mode - only while the cluster sets one
+                // The lower bound of the node read guard mode - only while the cluster sets one
                 // (operator.runtimeReadGuardMode) and only for the adapter charts that read it; a workload may raise
                 // its mode (runtimeReadGuard.mode), never lower it below the cluster's.
                 var minimumReadMode = WorkloadContextValuesBuilder.MinimumReadMode(_options, workload.ChartName);
@@ -460,13 +460,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         WorkloadContextValuesBuilder.MinimumTypeRolesModePath);
                 }
 
-                // AB#11141: the same proof for the node read guard (a chart before the adapter-chart story drops
+                // The same proof for the node read guard (a chart before the adapter-chart story drops
                 // runtimeReadGuard.minimumMode without an error). Only under a bound: without a cluster mode nothing is
                 // passed and nothing is judged.
                 if (minimumReadMode is not null)
                 {
                     ApplyWriteModeBound(WorkloadWriteModeBound.ReadGuardViolations(rendered, minimumReadMode),
-                        minimumReadMode, workload, release, "Read guard mode (AB#11141)",
+                        minimumReadMode, workload, release, "Read guard mode",
                         WorkloadContextValuesBuilder.MinimumReadModePath);
                 }
 
