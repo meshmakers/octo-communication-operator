@@ -332,9 +332,14 @@ public static class WorkloadContextValuesBuilder
     /// <summary>Helm value path of the cluster's lower bound for the default writer mode (AB#10093).</summary>
     internal const string MinimumWriteModePath = "dataPermissions.minimumWriteMode";
 
-    /// <summary>Charts that host the runtime engine and read <see cref="MinimumWriteModePath"/>.</summary>
+    /// <summary>
+    ///     Charts that host the runtime engine and read <see cref="MinimumWriteModePath"/> and
+    ///     <see cref="MinimumTypeRolesModePath"/>: the mesh adapter and the EDA adapter, which hosts the engine through the
+    ///     mesh-adapter SDK (AB#11143; the <c>octo-eda-adapter</c> chart renders the modes from its release with AB#11143 on,
+    ///     so release that chart first - an older one renders no mode and the dry-run proof refuses it under a bound).
+    /// </summary>
     internal static readonly IReadOnlySet<string> ChartsReadingMinimumWriteMode =
-        new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter" };
+        new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter", "octo-eda-adapter" };
 
     /// <summary>
     ///     The lower bound of the default writer mode a workload may run with (AB#10093, Odin's decision 6720715): the
@@ -367,7 +372,7 @@ public static class WorkloadContextValuesBuilder
 
     /// <summary>
     ///     Charts that read <see cref="MinimumReadModePath"/> (AB#11141): the adapters whose node reads the read guard
-    ///     governs. Separate from <see cref="ChartsReadingMinimumWriteMode"/>, which changes with AB#11143.
+    ///     governs. A list of its own, separate from <see cref="ChartsReadingMinimumWriteMode"/> (today the same charts).
     /// </summary>
     internal static readonly IReadOnlySet<string> ChartsReadingMinimumReadMode =
         new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter", "octo-eda-adapter" };

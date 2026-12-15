@@ -210,8 +210,9 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
     {
         await Assert.That(WorkloadContextValuesBuilder.ChartsReadingMinimumReadMode.OrderBy(c => c, StringComparer.Ordinal))
             .IsEquivalentTo(new[] { "octo-eda-adapter", "octo-mesh-adapter" });
-        // AB#11143 changes the writer list on its own; the read guard list must not borrow it.
-        await Assert.That(WorkloadContextValuesBuilder.ChartsReadingMinimumWriteMode.Contains("octo-eda-adapter")).IsFalse();
+        // A list of its own: the read guard list is not the writer list object (AB#11143 changed that one separately).
+        await Assert.That(ReferenceEquals(WorkloadContextValuesBuilder.ChartsReadingMinimumReadMode,
+            WorkloadContextValuesBuilder.ChartsReadingMinimumWriteMode)).IsFalse();
     }
 
     [Test]
