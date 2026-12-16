@@ -244,6 +244,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--set--\n" + WorkloadContextValuesBuilder.MinimumReadModePath + "=" + minimumReadMode;
         }
 
+        // The MCP server allow-list travels with --set for every mesh adapter, also when empty, so an operator that
+        // starts passing it redeploys each mesh adapter once and a list a workload set itself is gone.
+        var mcpServerAllowList = WorkloadContextValuesBuilder.McpServerAllowList(options, workload.ChartName);
+        if (mcpServerAllowList is not null)
+        {
+            setPart += "\n--set--\n" + WorkloadContextValuesBuilder.McpServerAllowListPath + "=" + mcpServerAllowList;
+        }
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
@@ -388,6 +396,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 if (minimumReadMode is not null)
                 {
                     setValues[WorkloadContextValuesBuilder.MinimumReadModePath] = minimumReadMode;
+                }
+
+                // The cluster's MCP server allow-list, also when empty: --set beats every -f layer, so neither the
+                // workload's ValuesYaml nor a ValueOverride can name a server that receives the adapter's tokens.
+                var mcpServerAllowList = WorkloadContextValuesBuilder.McpServerAllowList(_options, workload.ChartName);
+                if (mcpServerAllowList is not null)
+                {
+                    setValues[WorkloadContextValuesBuilder.McpServerAllowListPath] = mcpServerAllowList;
                 }
 
                 // AB#4917 + AB#5350: one decision, one --set. The replica count a deploy runs with

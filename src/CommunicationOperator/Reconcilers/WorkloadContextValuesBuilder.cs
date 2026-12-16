@@ -367,6 +367,29 @@ public static class WorkloadContextValuesBuilder
     internal static bool IsValidReadGuardMode(string? value) =>
         value?.Trim() is "Off" or "Warn" or "Enforce";
 
+    /// <summary>Helm value path of the cluster's MCP server allow-list of the mesh adapter.</summary>
+    internal const string McpServerAllowListPath = "mcpServerAllowList";
+
+    /// <summary>Charts that read <see cref="McpServerAllowListPath"/>.</summary>
+    internal static readonly IReadOnlySet<string> ChartsReadingMcpServerAllowList =
+        new HashSet<string>(StringComparer.Ordinal) { "octo-mesh-adapter" };
+
+    /// <summary>
+    ///     The MCP server allow-list a workload runs with: the cluster's <see cref="OperatorOptions.McpServerAllowList"/>
+    ///     (trimmed, empty when unset) for the charts in <see cref="ChartsReadingMcpServerAllowList"/>, passed with
+    ///     <c>--set</c> also when empty, which beats every values file, so neither the workload's <c>ValuesYaml</c> nor a
+    ///     ValueOverride can set the list. <c>null</c> - nothing passed - for charts outside the list.
+    /// </summary>
+    internal static string? McpServerAllowList(OperatorOptions options, string? chartName)
+    {
+        if (chartName is null || !ChartsReadingMcpServerAllowList.Contains(chartName))
+        {
+            return null;
+        }
+
+        return options.McpServerAllowList?.Trim() ?? string.Empty;
+    }
+
     /// <summary>Helm value path of the cluster's lower bound for the node read guard mode.</summary>
     internal const string MinimumReadModePath = "runtimeReadGuard.minimumMode";
 

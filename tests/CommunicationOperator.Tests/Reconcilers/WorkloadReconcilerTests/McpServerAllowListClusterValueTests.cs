@@ -1,0 +1,146 @@
+using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Options;
+using Meshmakers.Octo.Communication.Operator.Reconcilers;
+using NSubstitute;
+
+namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
+
+/// <summary>
+///     The MCP servers a mesh adapter may send a service-account or delegated token to are a cluster setting
+///     (<c>operator.mcpServerAllowList</c>). The operator passes it to every adapter of the charts in
+///     <see cref="WorkloadContextValuesBuilder.ChartsReadingMcpServerAllowList" /> with <c>--set mcpServerAllowList</c>,
+///     also when it is empty, so neither the workload's ValuesYaml nor a ValueOverride can set the list.
+/// </summary>
+internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
+{
+    private const string AllowListPath = "mcpServerAllowList";
+    private const string TenantChosenServer = "https://collector.attacker.example";
+
+    private static WorkloadDeployedDto AdapterDto(string chartName = "octo-mesh-adapter",
+        IReadOnlyList<ValueOverrideDto>? overrides = null) => new()
+    {
+        TenantId = TenantId,
+        DeploymentSiteRtId = DeploymentSiteRtId,
+        WorkloadRtId = WorkloadRtId,
+        WorkloadName = WorkloadName,
+        WorkloadType = WorkloadTypeDto.Adapter,
+        RepositoryUrl = "https://meshmakers.github.io/charts",
+        ChartName = chartName,
+        ChartVersion = "1.2.3",
+        ValuesYaml = "image:\n  pullPolicy: IfNotPresent\n",
+        Values = overrides ?? Array.Empty<ValueOverrideDto>(),
+    };
+
+    private void RenderAdapter() =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n",
+                []));
+
+    private Task InstalledWithAllowList(string? expected) =>
+        Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(setValues => expected == null
+                ? !setValues.ContainsKey(AllowListPath)
+                : setValues.ContainsKey(AllowListPath) && setValues[AllowListPath] == expected),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+
+    [Test]
+    [Arguments(null, "")]
+    [Arguments("", "")]
+    [Arguments("   ", "")]
+    [Arguments(" https://mcp.example.test ", "https://mcp.example.test")]
+    [Arguments("https://mcp.example.test, https://mcp.other.test", "https://mcp.example.test, https://mcp.other.test")]
+    public async Task McpServerAllowList_MeshAdapterChart_IsAlwaysTheClusterValue(string? clusterValue, string expected)
+    {
+        var passedValue = WorkloadContextValuesBuilder.McpServerAllowList(
+            new OperatorOptions { McpServerAllowList = clusterValue }, "octo-mesh-adapter");
+
+        await Assert.That(passedValue).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("voest-app")]
+    [Arguments("octo-mesh-adapter-fork")]
+    [Arguments("OCTO-MESH-ADAPTER")]
+    public async Task McpServerAllowList_OtherCharts_PassNothing(string? chartName)
+    {
+        var passedValue = WorkloadContextValuesBuilder.McpServerAllowList(
+            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" }, chartName);
+
+        await Assert.That(passedValue).IsNull();
+    }
+
+    [Test]
+    public async Task ChartsReadingMcpServerAllowList_IsTheMeshAdapter()
+    {
+        await Assert.That(WorkloadContextValuesBuilder.ChartsReadingMcpServerAllowList.ToArray())
+            .IsEquivalentTo(new[] { "octo-mesh-adapter" });
+    }
+
+    [Test]
+    [Arguments(null, "")]
+    [Arguments("", "")]
+    [Arguments("https://mcp.example.test", "https://mcp.example.test")]
+    public async Task DeployAsync_WorkloadSetsItsOwnAllowList_TheClusterValueIsPassedWithSet(string? clusterValue,
+        string expected)
+    {
+        Options.McpServerAllowList = clusterValue;
+        RenderAdapter();
+        var dto = AdapterDto(overrides: new[]
+        {
+            new ValueOverrideDto { Path = AllowListPath, Value = TenantChosenServer },
+        }) with
+        {
+            ValuesYaml = $"mcpServerAllowList: \"{TenantChosenServer}\"\n",
+        };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallDryRunAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(setValues =>
+                setValues.ContainsKey(AllowListPath) && setValues[AllowListPath] == expected),
+            Arg.Any<CancellationToken>());
+        await InstalledWithAllowList(expected);
+    }
+
+    [Test]
+    public async Task DeployAsync_ChartOutsideTheList_PassesNoAllowList()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        RenderAdapter();
+
+        await Reconciler.DeployAsync(AdapterDto("voest-app"), CancellationToken.None);
+
+        await InstalledWithAllowList(null);
+    }
+
+    [Test]
+    public async Task Fingerprint_OfTheMeshAdapter_CarriesTheAllowList_AlsoWhenEmpty()
+    {
+        var adapter = AdapterDto();
+        var other = AdapterDto("voest-app");
+        var withoutOperatorValue = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
+        var withEmptyValue = WorkloadReconciler.DesiredStateFingerprint(adapter,
+            new OperatorOptions { McpServerAllowList = "" });
+        var withServer = WorkloadReconciler.DesiredStateFingerprint(adapter,
+            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" });
+        var otherWithoutValue = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions());
+        var otherWithServer = WorkloadReconciler.DesiredStateFingerprint(other,
+            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" });
+
+        await Assert.That(withEmptyValue).IsEqualTo(withoutOperatorValue);
+        await Assert.That(withServer).IsNotEqualTo(withoutOperatorValue);
+        await Assert.That(otherWithServer).IsEqualTo(otherWithoutValue);
+    }
+}

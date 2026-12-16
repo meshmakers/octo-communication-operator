@@ -266,6 +266,17 @@ public class OperatorOptions
     public int? RuntimeReadGuardMaxResultTake { get; set; }
 
     /// <summary>
+    /// The MCP servers the mesh adapters of this cluster may send a service-account or delegated caller token to
+    /// (<c>McpToolCall@1</c>, <c>LlmQuery@1</c>, <c>AnthropicAiQuery@1</c>): base URLs separated by comma, semicolon or
+    /// white space, e.g. the installation's MCP service. The operator passes it to every adapter of the charts in
+    /// <see cref="Reconcilers.WorkloadContextValuesBuilder.ChartsReadingMcpServerAllowList"/> with <c>--set
+    /// mcpServerAllowList</c>, also when it is empty, so neither a workload's ValuesYaml nor a ValueOverride can set the
+    /// list. Empty (the default): the adapters send no such token to any MCP server (fail closed). The adapter checks
+    /// each entry. Env <c>OPERATOR__MCPSERVERALLOWLIST</c>.
+    /// </summary>
+    public string? McpServerAllowList { get; set; }
+
+    /// <summary>
     /// Public URI of the identity service issuing the access tokens that
     /// secured trigger nodes accept. When set, the operator injects this into
     /// each workload's Helm values as <c>authUri</c>. This must be the public
