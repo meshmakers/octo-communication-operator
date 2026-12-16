@@ -167,6 +167,91 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
         await InstalledWithAllowList(null);
     }
 
+    private const string InstalledOldChart = "1.0.0";
+    private const string NewestChart = "2.0.0";
+
+    private static HelmRenderedRelease AdapterRelease(string chartVersion, string? renderedAllowList) =>
+        new(chartVersion,
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+            "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+            "          env:\n" +
+            (renderedAllowList == null ? "            - name: OTHER\n              value: \"x\"\n" : McpServerAllowListEnvironmentEntry(renderedAllowList)),
+            []);
+
+    private void InstalledChartIs(string installedVersion) =>
+        Helm.GetInstalledChartVersionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(installedVersion);
+
+    private void DryRunOf(string requestedVersion, HelmRenderedRelease rendered) =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), requestedVersion, Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(rendered);
+
+    [Test]
+    public async Task Reconciliation_UnpinnedAdapterOnAnOldInstalledChart_DeploysTheNewestChart()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(InstalledOldChart, AdapterRelease(InstalledOldChart, null));
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
+        var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = true };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), NewestChart,
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public async Task Reconciliation_UnpinnedAdapterOnAnInstalledChartThatPasses_StaysOnIt()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(InstalledOldChart, AdapterRelease(InstalledOldChart, "https://mcp.example.test"));
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
+        var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = true };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), InstalledOldChart,
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public async Task Reconciliation_AdapterPinnedToAnOldChart_IsStillRefused()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(InstalledOldChart, AdapterRelease(InstalledOldChart, null));
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
+        var dto = AdapterDto() with { ChartVersion = InstalledOldChart, IsReconciliation = true };
+
+        await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task HumanDeploy_UnpinnedAdapter_NeverReadsTheInstalledChart()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
+        var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = false };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), NewestChart,
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+    }
+
     [Test]
     public async Task Fingerprint_OfTheMeshAdapter_CarriesTheAllowList_AlsoWhenEmpty()
     {

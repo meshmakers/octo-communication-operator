@@ -445,6 +445,24 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
+                // The one exception to "a reconciliation lands on the installed version": an unpinned mesh adapter
+                // whose installed chart does not render the cluster's MCP server allow-list moves to the newest chart,
+                // which is judged like any other; otherwise every adapter installed before the list would be refused
+                // on its first reconciliation and keep running an image that ignores the list.
+                var reconciledOnInstalledVersion = workload.IsReconciliation &&
+                                                   string.IsNullOrWhiteSpace(workload.ChartVersion) &&
+                                                   !string.IsNullOrWhiteSpace(chartVersion);
+                if (mcpServerAllowList is not null && reconciledOnInstalledVersion &&
+                    WorkloadMcpServerAllowListProof.Violations(rendered, mcpServerAllowList).Count > 0)
+                {
+                    _logger.LogWarning(
+                        "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which does not render the cluster's list; reconciling it to the newest chart",
+                        workload.WorkloadName, release, chartVersion);
+                    chartVersion = workload.ChartVersion;
+                    rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                        chartVersion, ns, valuesFiles, setValues, deployToken);
+                }
+
                 // AB#10274 piece C, rule 2: what the dry run rendered - manifest and hooks - is what the real install
                 // applies; every image, namespace and scope in it is checked before helm upgrade runs. Catches what
                 // the controller's check of the values cannot see: images a chart composes, sub-chart defaults,
