@@ -10,7 +10,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     own operator Secret, through env, envFrom, a secret volume or a projected volume. Every mapping of the release
 ///     and its hooks that holds containers or volumes is judged as a pod spec, whatever object or list item carries
 ///     it, and a document that is no plain tree (merge keys, tags, a key text twice) is refused. Secrets a hook renders
-///     do not count: helm replaces an existing object of a hook's name. Image pull secrets give the pod nothing to
+///     do not count, and a hook may render a Secret only under its release name: helm replaces an existing object
+///     of a hook's name. A manifest Secret counts only as a v1 Secret of the release namespace. Image pull secrets give the pod nothing to
 ///     read and are not judged.
 /// </summary>
 public static class WorkloadSecretReferences
@@ -18,8 +19,10 @@ public static class WorkloadSecretReferences
     private static readonly string[] ContainerListKeys = ["containers", "initContainers", "ephemeralContainers"];
 
     /// <summary>Each reference to a Secret outside the release, by Secret name; empty when none.</summary>
-    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string ownOperatorSecretName)
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string releaseName,
+        string releaseNamespace)
     {
+        var ownOperatorSecretName = WorkloadReconciler.SecretName(releaseName);
         var violations = new List<string>();
         if (rendered is null)
         {
@@ -35,7 +38,16 @@ public static class WorkloadSecretReferences
         var allowedSecretNames = new HashSet<string>(StringComparer.Ordinal) { ownOperatorSecretName };
         foreach (var manifestRoot in manifestRoots)
         {
-            CollectRenderedSecretNames(manifestRoot, allowedSecretNames);
+            CollectRenderedSecretNames(manifestRoot, releaseNamespace, allowedSecretNames);
+        }
+
+        foreach (var hookRoot in hookRoots)
+        {
+            foreach (var hookSecretName in RenderedSecretNames(hookRoot).Where(name =>
+                         !name.StartsWith(releaseName, StringComparison.Ordinal)))
+            {
+                violations.Add($"a hook renders Secret '{hookSecretName}', whose name is not its release's own");
+            }
         }
 
         foreach (var root in manifestRoots.Concat(hookRoots))
@@ -85,18 +97,27 @@ public static class WorkloadSecretReferences
         return roots;
     }
 
-    private static void CollectRenderedSecretNames(YamlNode node, HashSet<string> secretNames)
+    private static void CollectRenderedSecretNames(YamlNode node, string releaseNamespace, HashSet<string> secretNames)
     {
-        foreach (var mapping in Mappings(node))
+        foreach (var mapping in SecretObjects(node))
         {
-            if (Scalar(mapping, "kind") == "Secret" &&
-                Child(mapping, "metadata") is YamlMappingNode metadata &&
-                Scalar(metadata, "name") is { Length: > 0 } secretName)
+            var metadata = (YamlMappingNode)Child(mapping, "metadata")!;
+            var secretNamespace = Scalar(metadata, "namespace");
+            var isInReleaseNamespace = string.IsNullOrEmpty(secretNamespace) || secretNamespace == releaseNamespace;
+            if (Scalar(mapping, "apiVersion") == "v1" && isInReleaseNamespace)
             {
-                secretNames.Add(secretName);
+                secretNames.Add(Scalar(metadata, "name")!);
             }
         }
     }
+
+    private static IEnumerable<string> RenderedSecretNames(YamlNode node) =>
+        SecretObjects(node).Select(mapping => Scalar((YamlMappingNode)Child(mapping, "metadata")!, "name")!);
+
+    private static IEnumerable<YamlMappingNode> SecretObjects(YamlNode node) =>
+        Mappings(node).Where(mapping => Scalar(mapping, "kind") == "Secret" &&
+                                        Child(mapping, "metadata") is YamlMappingNode metadata &&
+                                        Scalar(metadata, "name") is { Length: > 0 });
 
     private static IEnumerable<YamlMappingNode> PodSpecs(YamlNode root) =>
         Mappings(root).Where(mapping =>

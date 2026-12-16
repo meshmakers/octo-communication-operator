@@ -398,12 +398,6 @@ public static class WorkloadAllowList
         }
     }
 
-    /// <summary>
-    /// True when the tree has only untagged text keys, each once per mapping, no merge key, no explicit value tag
-    /// other than <c>!!str</c>, and stays within the size limits. YAMLDotNet resolves aliases to the anchored node, so
-    /// an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by the Kubernetes YAML decoder but not
-    /// by YAMLDotNet, so it could hide a key from this check.
-    /// </summary>
     /// <summary>True when <paramref name="node" /> is a plain tree the Kubernetes decoder reads as it is read here.</summary>
     internal static bool IsPlainDocument(YamlNode node)
     {
@@ -411,6 +405,12 @@ public static class WorkloadAllowList
         return IsPlainTree(node, 0, ref count);
     }
 
+    /// <summary>
+    /// True when the tree has only untagged text keys, each once per mapping, no merge key, no explicit value tag
+    /// other than <c>!!str</c>, and stays within the size limits. YAMLDotNet resolves aliases to the anchored node, so
+    /// an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by the Kubernetes YAML decoder but not
+    /// by YAMLDotNet, so it could hide a key from this check.
+    /// </summary>
     private static bool IsPlainTree(YamlNode node, int depth, ref int count)
     {
         if (++count > MaxNodes || depth > MaxDepth ||

@@ -323,16 +323,21 @@ not judged, could otherwise name one of them in its values and read the installa
 manifest renders itself and its own `{release}-octo-secrets`: through `env[].valueFrom.secretKeyRef`,
 `envFrom[].secretRef` (containers, init and ephemeral containers), a `secret` volume or a `projected` volume's `secret`
 source. Every mapping that holds `containers`, `initContainers`, `ephemeralContainers` or `volumes` is judged as a pod
-spec, whatever object carries it (a `List` item, a `ReplicationController`, a custom resource), and keys are matched by
-their text. A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
-the allow-list's limits) is refused, because the Kubernetes decoder reads such forms differently. Secrets that only a
-hook renders do not count: helm deletes and recreates an existing object of a hook's name, so a hook could stand in for
-a platform Secret. `WorkloadSecretReferences` lists every other reference, and the deploy is refused with
+spec, whatever object carries it (a `List` item, a `ReplicationController`, a custom resource with those keys), and
+keys are matched by their text. A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
+the allow-list's limits) is refused, because the Kubernetes decoder reads such forms differently. A manifest Secret
+counts only as an `apiVersion: v1` Secret of the release namespace. Secrets that only a hook renders do not count, and a
+hook may render a Secret only under a name that starts with the release name: helm deletes and recreates an existing
+object of a hook's name, so a hook Secret could replace a platform Secret. `WorkloadSecretReferences` lists every other reference, and the deploy is refused with
 `WorkloadSecretReferenceException` before the Secret is written and before the install, in every allow-list mode.
 Image pull secrets give the pod nothing to read and are not judged. A chart that mounts a pre-existing Secret of the
 namespace is refused by design; the deployed charts (mesh, EDA, Loxone, finAPI, weclapp and dilos adapters,
 meshmakers-app, voest-app, energy-community-app) reference only Secrets they render. Tests:
 `WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
+
+Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
+emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
+`containers` list) is not judged as a pod spec.
 
 ## Workload Allow-List: the Operator's Second Gate
 

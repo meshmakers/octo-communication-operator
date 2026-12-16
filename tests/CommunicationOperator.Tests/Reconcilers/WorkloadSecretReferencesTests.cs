@@ -10,6 +10,8 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers;
 /// </summary>
 internal class WorkloadSecretReferencesTests
 {
+    private const string ReleaseName = "t1-own";
+    private const string ReleaseNamespace = "octo";
     private const string OwnOperatorSecret = "t1-own-octo-secrets";
 
     private static HelmRenderedRelease Release(string podSpecYaml, string extraDocuments = "",
@@ -26,7 +28,7 @@ internal class WorkloadSecretReferencesTests
     [Arguments("      containers:\n        - name: app\n      volumes:\n        - name: v\n          projected:\n            sources:\n              - secret:\n                  name: octo-mesh-backend\n")]
     public async Task ASecretOutsideTheRelease_IsRefused(string podSpecYaml)
     {
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), OwnOperatorSecret);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -41,7 +43,7 @@ internal class WorkloadSecretReferencesTests
             "      imagePullSecrets:\n        - name: registry\n";
         var ownSecretDocument = "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secrets\n";
 
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, ownSecretDocument), OwnOperatorSecret);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, ownSecretDocument), ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations).IsEmpty();
     }
@@ -55,7 +57,7 @@ internal class WorkloadSecretReferencesTests
             ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), OwnOperatorSecret);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -67,7 +69,7 @@ internal class WorkloadSecretReferencesTests
     public async Task APodSpecInAnyObjectOrListItem_IsJudged(string manifest)
     {
         var violations = WorkloadSecretReferences.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
-            OwnOperatorSecret);
+            ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -80,7 +82,7 @@ internal class WorkloadSecretReferencesTests
     {
         var podSpecYaml = "      containers:\n        - name: app\n" + containerYaml;
 
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), OwnOperatorSecret);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsGreaterThanOrEqualTo(1);
     }
@@ -95,7 +97,39 @@ internal class WorkloadSecretReferencesTests
             ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), OwnOperatorSecret);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("  namespace: kube-system\n", "v1")]
+    [Arguments("", "example.io/v1")]
+    public async Task ASecretOutsideTheReleaseNamespaceOrApi_DoesNotCountAsRendered(string namespaceLine,
+        string apiVersion)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var foreignSecretDocument =
+            $"\n---\napiVersion: {apiVersion}\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n{namespaceLine}";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, foreignSecretDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AHookSecretWithAForeignName_IsRefused_AndOneWithTheReleaseNameIsNot()
+    {
+        var foreignHook = new HelmRenderedHook("templates/a.yaml",
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n", ["pre-install"]);
+        var ownHook = new HelmRenderedHook("templates/b.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {ReleaseName}-hook\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [foreignHook, ownHook]), ReleaseName,
+            ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -103,7 +137,7 @@ internal class WorkloadSecretReferencesTests
     [Test]
     public async Task NoRenderedRelease_IsRefused()
     {
-        var violations = WorkloadSecretReferences.Violations(null, OwnOperatorSecret);
+        var violations = WorkloadSecretReferences.Violations(null, ReleaseName, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }

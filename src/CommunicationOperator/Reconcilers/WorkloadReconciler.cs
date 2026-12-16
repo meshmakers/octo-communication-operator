@@ -517,7 +517,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 // Every workload shares its namespace with the platform's Secrets and the other releases' operator
                 // Secrets, so a pod may reference only what its own release renders and its own operator Secret.
-                RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, secretName), workload, release);
+                RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, release, ns), workload, release);
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
