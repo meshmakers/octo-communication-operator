@@ -466,6 +466,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
 
+                // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
+                // reference its own (always enforced, before any Secret is written or helm installs anything).
+                if (workload.WorkloadType == WorkloadTypeDto.AgentHost)
+                {
+                    ApplyAgentHostSecretReferences(
+                        AgentHostSecretReferences.Violations(rendered, release, secretName), workload, release);
+                }
+
                 // AB#10093: the --set of the lower bound proves nothing by itself - a chart version that does not read
                 // dataPermissions.minimumWriteMode (any octo-mesh-adapter chart before AB#10093, which a workload can
                 // pin) drops it without an error. What the dry run rendered must run at least the bound.
@@ -655,6 +663,28 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadWriteModeBoundException(
             $"{guard} refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
             $"version that reads {boundPath}, or raise the workload's own mode.");
+    }
+
+    /// <summary>
+    /// AB#11118: refuses the deploy of an agent host - before any Secret or the real install - whose rendered release
+    /// references a Secret other than its own (<see cref="AgentHostSecretReferences"/>). The message names objects and
+    /// Secret names only, never a value; it becomes the workload's Error status.
+    /// </summary>
+    private void ApplyAgentHostSecretReferences(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var text = string.Join("; ", violations.Take(10));
+        _logger.LogError(
+            "Agent host Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
+        throw new AgentHostSecretReferenceException(
+            $"Agent host '{workload.WorkloadName}' refused: {text}. An agent host may only reference the Secret " +
+            $"'{SecretName(release)}' and the Secrets its chart renders under the release name '{release}'.");
     }
 
     /// <summary>

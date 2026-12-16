@@ -150,6 +150,22 @@ the `WorkloadReconciler` over the `helm` CLI.
   override and never in a values file. It deploys into the deployment site namespace like an application. Tests:
   `AppendClusterSecretsTests` (`AgentHost_*`), `AgentHostWorkloadDeployTests`.
 
+  **Obligation: an agent host references only its own Secrets.** It shares the site namespace with the other
+  releases and their `{release}-octo-secrets`, and its `ValuesYaml` or a value override could point the chart at one
+  of them. After the dry run and before any Secret is written or helm installs anything,
+  `AgentHostSecretReferences` reads the rendered release (manifest and every hook, every object at any depth) and
+  `WorkloadReconciler` refuses the deploy (`AgentHostSecretReferenceException`, reported as the workload's Error
+  status) when one of these references names another Secret: `secretKeyRef.name` (`env[].valueFrom`), `secretRef.name`
+  (`envFrom[]`), `secret.secretName` (a `secret` volume) and `secret.name` (a `projected` volume source). Allowed are
+  `{release}-octo-secrets` and the Secrets the chart renders itself in this release (`kind: Secret` in the manifest
+  or a hook) whose name is the release name or starts with `{release}-`. A reference without a name, a manifest
+  that is no YAML and a missing rendered release are refused too. Always enforced, for agent hosts only; the
+  message names objects and Secret names, never a value. Not covered: `imagePullSecrets` (the kubelet reads them,
+  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`. Tests: `AgentHostSecretReferencesTests`,
+  `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
+  `AbuseCase_ReferenceInAHook_IsRefused`, `AbuseCase_NoRenderedRelease_IsRefused`,
+  `Deploy_ReferencesToTheChartsOwnReleaseScopedSecret_AreAllowed`).
+
   **Only a declared workload kind is deployed.** One list, `WorkloadReconciler.SupportedWorkloadTypes`, is both the
   declaration and the deploy gate: `DeployAsync` refuses any `WorkloadType` not in it before any helm run (a value
   appended after this build as well as a defined one left out of the list), and the operator declares exactly that
@@ -158,9 +174,13 @@ the `WorkloadReconciler` over the `helm` CLI.
   operator that declared it. A site registration replays the site's queued workloads, so no site registers on a
   connection before its declaration: the connect callback declares before its replay; a registration from a
   `DeploymentSite` CR reconcile (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`) waits until the current
-  connection declared (also released when the declaration failed; after `DeclarationWaitTimeout`, 30 s, or when
-  the reconcile's token or the host's shutdown cancels the wait, it is deferred to the replay or the retry loop);
-  and the registration retry loop skips its tick while the current connection has not declared. On a reconnect the
+  connection declared (after `DeclarationWaitTimeout`, 30 s, or when the reconcile's token or the host's shutdown
+  cancels the wait, it is deferred to the replay or the retry loop); and the registration retry loop skips its tick
+  while the current connection has not declared. The gate opens only after `RegisterOperatorAsync` and the
+  declaration both succeeded, or the declaration was answered with a `HubException` (an older controller without
+  the method: no failure, the registrations go on). When either call throws anything else, the gate stays pending:
+  no site registers on that connection until the next run of the connect callback (which reuses the pending gate)
+  declared. On a reconnect the
   callback replaces the previous connection's completed gate with a pending one before it resets the registration
   state, so no retry tick sees a reset site and a completed gate. Residual: between a reconnect and the first line
   of its callback the previous connection's completed gate still lets a CR registration (and a retry of a site that
@@ -169,9 +189,9 @@ the `WorkloadReconciler` over the `helm` CLI.
   (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters`,
   `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`),
   `ReconnectDeclarationGateTests` (retry tick and CR registration during a reconnect's declaration, canceled
-  reconcile, host shutdown),
+  reconcile, host shutdown, failed declaration or operator registration),
   `AgentHostWorkloadDeployTests` (`Deploy_UnknownWorkloadType_InstallsNothing`,
-  `Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing`, `DeclarationAndDeployGate_UseOneList`).
+  `Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing`, `EveryDeclaredKindDeploys_EveryOtherKindIsRefused`).
 
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised

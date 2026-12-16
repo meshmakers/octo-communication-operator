@@ -21,6 +21,164 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
 
     private string Release => WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId);
 
+    public AgentHostWorkloadDeployTests()
+    {
+        // The dry run renders a Deployment that reads only the release's own Secret (AB#11118 Secret reference check).
+        RenderWith(SecretKeyRefManifest(WorkloadReconciler.SecretName(WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId))));
+    }
+
+    private void RenderWith(string manifest, IReadOnlyList<HelmRenderedHook>? hooks = null) =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease(null, manifest, hooks ?? []));
+
+    private static string SecretKeyRefManifest(string secret) => $$"""
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: agent-host
+        spec:
+          template:
+            spec:
+              containers:
+                - name: host
+                  image: registry/agent-host:1
+                  env:
+                    - name: HOST_CLIENT_SECRET
+                      valueFrom:
+                        secretKeyRef:
+                          name: {{secret}}
+                          key: secrets.hostClientSecret
+        """;
+
+    private static string PodSpecManifest(string podSpec) => $"""
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: agent-host
+        spec:
+          template:
+            spec:
+        {podSpec}
+        """;
+
+    /// <summary>The four reference forms, each naming another release's Secret in the same namespace.</summary>
+    public static IEnumerable<Func<string>> ForeignSecretReferences()
+    {
+        yield return () => SecretKeyRefManifest("other-release-octo-secrets");
+        yield return () => PodSpecManifest("""
+                  containers:
+                    - name: host
+                      image: registry/agent-host:1
+                      envFrom:
+                        - secretRef:
+                            name: other-release-octo-secrets
+            """);
+        yield return () => PodSpecManifest("""
+                  containers:
+                    - name: host
+                      image: registry/agent-host:1
+                  volumes:
+                    - name: stolen
+                      secret:
+                        secretName: other-release-octo-secrets
+            """);
+        yield return () => PodSpecManifest("""
+                  initContainers:
+                    - name: init
+                      image: registry/agent-host:1
+                  containers:
+                    - name: host
+                      image: registry/agent-host:1
+                  volumes:
+                    - name: stolen
+                      projected:
+                        sources:
+                          - secret:
+                              name: other-release-octo-secrets
+            """);
+    }
+
+    [Test]
+    [MethodDataSource(nameof(ForeignSecretReferences))]
+    public async Task AbuseCase_ReferenceToAnotherReleasesSecret_IsRefusedBeforeAnySecretOrInstall(string manifest)
+    {
+        RenderWith(manifest);
+
+        var thrown = await Assert.That(() => Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<AgentHostSecretReferenceException>();
+
+        await Assert.That(thrown!.Message).Contains("other-release-octo-secrets");
+        await Assert.That(thrown.Message).DoesNotContain(HostClientSecret);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
+    }
+
+    [Test]
+    public async Task AbuseCase_ReferenceInAHook_IsRefused()
+    {
+        RenderWith(SecretKeyRefManifest(WorkloadReconciler.SecretName(Release)),
+            [new HelmRenderedHook("templates/hook.yaml", SecretKeyRefManifest("other-release-octo-secrets"), ["pre-install"])]);
+
+        await Assert.That(() => Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<AgentHostSecretReferenceException>();
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
+    }
+
+    [Test]
+    public async Task AbuseCase_NoRenderedRelease_IsRefused()
+    {
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns((HelmRenderedRelease)null!);
+
+        await Assert.That(() => Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<AgentHostSecretReferenceException>();
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
+    }
+
+    [Test]
+    public async Task Deploy_ReferencesToTheChartsOwnReleaseScopedSecret_AreAllowed()
+    {
+        var own = $"{Release}-tls";
+        var podSpec = string.Join("\n",
+            "      containers:",
+            "        - name: host",
+            "          image: registry/agent-host:1",
+            "          envFrom:",
+            "            - secretRef:",
+            $"                name: {WorkloadReconciler.SecretName(Release)}",
+            "      volumes:",
+            "        - name: tls",
+            "          secret:",
+            $"            secretName: {own}");
+        RenderWith($"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {own}\n---\n{PodSpecManifest(podSpec)}");
+
+        await Reconciler.DeployAsync(Dto(), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
+            DeploymentSiteNamespace, Arg.Any<IReadOnlyList<string>>(),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Deploy_AnAdapterMayStillReferenceOtherSecrets()
+    {
+        // The check is for agent hosts only; adapters and applications keep their charts' behaviour.
+        RenderWith(SecretKeyRefManifest("other-release-octo-secrets"));
+
+        await Reconciler.DeployAsync(Dto(type: WorkloadTypeDto.Adapter), CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+    }
+
     private static WorkloadDeployedDto Dto(string chartVersion = "1.0.0", bool isReconciliation = false,
         WorkloadTypeDto type = WorkloadTypeDto.AgentHost, bool receivesClusterSecrets = true) => new()
     {
@@ -159,13 +317,33 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
         await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
     }
 
+    /// <summary>
+    ///     O1 (AB#11118): every kind the operator declares to the controller is deployed, every other kind of the enum
+    ///     is refused before helm - the declaration and the deploy gate admit the same kinds.
+    /// </summary>
     [Test]
-    public async Task DeclarationAndDeployGate_UseOneList()
+    public async Task EveryDeclaredKindDeploys_EveryOtherKindIsRefused()
     {
-        await Assert.That(ReferenceEquals(
-                Meshmakers.Octo.Communication.Operator.Services.OperatorHubService.SupportedWorkloadTypes,
-                WorkloadReconciler.SupportedWorkloadTypes)).IsTrue();
-        await Assert.That(ReferenceEquals(Reconciler.DeclaredWorkloadTypes, WorkloadReconciler.SupportedWorkloadTypes))
-            .IsTrue();
+        var declared = Meshmakers.Octo.Communication.Operator.Services.OperatorHubService.SupportedWorkloadTypes;
+        foreach (var type in Enum.GetValues<WorkloadTypeDto>().Append((WorkloadTypeDto)99))
+        {
+            Helm.ClearReceivedCalls();
+            if (declared.Contains(type))
+            {
+                await Reconciler.DeployAsync(Dto(type: type), CancellationToken.None);
+                await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
+                    Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(),
+                    Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            }
+            else
+            {
+                await Assert.That(() => Reconciler.DeployAsync(Dto(type: type), CancellationToken.None))
+                    .Throws<InvalidOperationException>();
+                await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallDryRunAsync(default!, default!, default!,
+                    default!, default!, default!, default);
+            }
+        }
+
+        await Assert.That(declared).Contains(WorkloadTypeDto.AgentHost);
     }
 }
