@@ -2,8 +2,10 @@ using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.Communication.Operator.Services;
 using Meshmakers.Octo.Sdk.ServiceClient.CommunicationControllerServices;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Hosting;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace Meshmakers.Octo.Communication.Operator.Tests.Services.OperatorHubServiceTests;
 
@@ -105,6 +107,53 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         await setup.ConnectedAndReconnectEnabled.Task;
 
         await setup.Client.Received(1).RegisterOperatorAsync(false);
+
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost()
+    {
+        // The controller sends an agent host only to an operator that declared it; without the declaration it
+        // would refuse every agent host deploy to this site.
+        OperatorOptions.AutoManageDeploymentSites = false;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+
+        var setup = SetupClient();
+        setup.Client.RegisterOperatorAsync(Arg.Any<bool?>())
+            .Returns(Array.Empty<DeployedDeploymentSiteDto>());
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+        await setup.ConnectedAndReconnectEnabled.Task;
+
+        await setup.Client.Received(1).DeclareSupportedWorkloadTypesAsync(Arg.Is<IReadOnlyList<WorkloadTypeDto>>(
+            types => types.Contains(WorkloadTypeDto.AgentHost) && types.Contains(WorkloadTypeDto.Adapter) &&
+                     types.Contains(WorkloadTypeDto.Application) && types.Contains(WorkloadTypeDto.AdapterPool)));
+
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn()
+    {
+        // A controller that pre-dates the method answers with a HubException; the operator must still register.
+        OperatorOptions.AutoManageDeploymentSites = true;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+
+        var setup = SetupClient();
+        setup.Client.RegisterOperatorAsync(Arg.Any<bool?>()).Returns(new[]
+        {
+            new DeployedDeploymentSiteDto { TenantId = "tenant-a", DeploymentSiteRtId = "65d5c447b420da3fb12381a1" },
+        });
+        setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
+            .ThrowsAsync(new HubException("Method does not exist."));
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+        await setup.ConnectedAndReconnectEnabled.Task;
+
+        await DeploymentSiteManager.Received(1).CreateDeploymentSiteAsync("tenant-a", "65d5c447b420da3fb12381a1");
 
         await hosted.StopAsync(CancellationToken.None);
     }

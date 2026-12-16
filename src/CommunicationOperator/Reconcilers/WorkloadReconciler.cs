@@ -145,6 +145,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// </summary>
     public async Task DeployAsync(WorkloadDeployedDto workload, CancellationToken cancellationToken)
     {
+        // A kind this build has no handling for (a value appended after it was built) is never deployed under a
+        // default: the namespace, owner reference and secret tiers below all depend on the kind.
+        if (!Enum.IsDefined(workload.WorkloadType))
+        {
+            throw new InvalidOperationException(
+                $"Workload '{workload.WorkloadName}' has the workload type {(int)workload.WorkloadType}, which this operator does not know. Nothing was installed; update the operator.");
+        }
+
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
         var fingerprint = DesiredStateFingerprint(workload, _options);
 
@@ -1217,6 +1225,21 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         WorkloadTypeDto workloadType, OperatorOptions options, string? chartName = null)
     {
         var injected = new List<ValueOverrideDto>(6);
+
+        // An agent host runs AI agent sessions, i.e. code the platform does not control, so its only identity is the
+        // per-workload host client the controller puts on the request. It gets the TLS trust anchor (not secret, no
+        // authority) and nothing else of the operator's: no broker password (it does not use the command bus), no
+        // data-store credentials and no key ring whatever ReceivesClusterSecrets says, no licence or RUM token. The
+        // controller forces the flag off as well; either gate alone is one edit away from a leak.
+        if (workloadType == WorkloadTypeDto.AgentHost)
+        {
+            if (string.IsNullOrEmpty(options.RootCaCertificate))
+            {
+                return existing;
+            }
+
+            return [new ValueOverrideDto { Path = "secrets.rootCa", Value = options.RootCaCertificate, IsSecret = false }, .. existing];
+        }
 
         // IronOCR licence key (AB#5449). Gated on the CHART rather than on
         // ReceivesClusterSecrets: that opt-in means "this adapter talks to the

@@ -142,6 +142,21 @@ the `WorkloadReconciler` over the `helm` CLI.
   (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until a
   per-tenant CrateDB user exists.
 
+  **Obligation: an agent host (`WorkloadTypeDto.AgentHost`) gets only the trust anchor** (`secrets.rootCa`, tier 1)
+  and none of the other tiers: no broker password, no licence or RUM token, no data-store credentials and no key
+  ring, whatever `ReceivesClusterSecrets` or the chart name say. Its pod runs AI agent sessions; its only identity is
+  the per-workload host client the controller puts on the request as the secret-flagged overrides
+  `secrets.hostClientId` and `secrets.hostClientSecret`, which end in `{release}-octo-secrets` like every secret
+  override and never in a values file. It deploys into the deployment site namespace like an application. Tests:
+  `AppendClusterSecretsTests` (`AgentHost_*`), `AgentHostWorkloadDeployTests`.
+
+  **A workload kind the operator does not know is never deployed.** `DeployAsync` refuses a `WorkloadType` outside
+  the enum of this build before any helm run; the operator declares its kinds to the controller with
+  `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller that pre-dates the method
+  answers with a `HubException`, which is logged), and the controller sends a kind only to an operator that declared
+  it. Tests: `ExecuteAsyncTests` (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost`,
+  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`), `AgentHostWorkloadDeployTests`.
+
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
   into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each

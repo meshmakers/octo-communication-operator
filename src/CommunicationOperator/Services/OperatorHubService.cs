@@ -271,6 +271,12 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // → Cloud, edge op → Edge). Without this declaration the
             // controller treats us as legacy and skips enforcement.
             var deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
+
+            // Before any deployment site registers (its registration replays queued workloads): tell the controller
+            // which workload kinds this operator deploys with their own handling, so it never sends one this build
+            // would deploy as another kind.
+            await DeclareSupportedWorkloadTypesAsync(client);
+
             if (_options.AutoManageDeploymentSites)
             {
                 _logger.LogInformation("Registered with controller as central operator, {DeploymentSiteCount} deployed Cloud deployment sites to manage",
@@ -882,6 +888,38 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 _logger.LogWarning(ex,
                     "Controller does not accept ReportWorkloadScaleStatusAsync — scale acks are dropped. Upgrade the controller to enable the on-demand lifecycle state machine.");
             }
+        }
+    }
+
+    /// <summary>
+    /// The workload kinds this operator deploys with their own handling (namespace, owner reference, secret tiers).
+    /// The controller sends a workload of any other kind to no operator of this build.
+    /// </summary>
+    internal static readonly IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes =
+    [
+        WorkloadTypeDto.Adapter,
+        WorkloadTypeDto.Application,
+        WorkloadTypeDto.AdapterPool,
+        WorkloadTypeDto.AgentHost,
+    ];
+
+    /// <summary>
+    /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. A controller that pre-dates the method
+    /// answers with a <see cref="HubException"/>: logged, and the registration goes on (such a controller sends no
+    /// agent host either). Any other failure propagates like a failed <c>RegisterOperatorAsync</c>.
+    /// </summary>
+    internal async Task DeclareSupportedWorkloadTypesAsync(IOperatorHubClient client)
+    {
+        try
+        {
+            await client.DeclareSupportedWorkloadTypesAsync(SupportedWorkloadTypes);
+            _logger.LogInformation("Declared supported workload types to the controller: {WorkloadTypes}",
+                string.Join(", ", SupportedWorkloadTypes));
+        }
+        catch (HubException ex)
+        {
+            _logger.LogWarning(ex,
+                "Controller does not accept DeclareSupportedWorkloadTypesAsync; it treats this operator as supporting adapters, applications and adapter pools only. Upgrade the controller to deploy agent hosts.");
         }
     }
 
