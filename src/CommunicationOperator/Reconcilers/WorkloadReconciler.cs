@@ -504,13 +504,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         WorkloadContextValuesBuilder.MinimumReadModePath);
                 }
 
-                // An adapter chart that does not render the cluster's MCP server allow-list drops the --set without an
-                // error, and its image may send tokens to any MCP server.
-                if (mcpServerAllowList is not null)
-                {
-                    RefuseUnprovenMcpServerAllowList(
-                        WorkloadMcpServerAllowListProof.Violations(rendered, mcpServerAllowList), workload, release);
-                }
+                // Every workload: an adapter chart that does not render the cluster's MCP server allow-list drops the
+                // --set without an error, and any chart built on the adapter SDK could render a list of its own.
+                RefuseUnprovenMcpServerAllowList(
+                    WorkloadMcpServerAllowListProof.Violations(rendered,
+                        WorkloadContextValuesBuilder.ClusterMcpServerAllowList(_options),
+                        WorkloadContextValuesBuilder.McpServerAllowListRule(workload.ChartName)), workload, release);
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
@@ -683,7 +682,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             "MCP server allow-list: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
             workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
         throw new WorkloadWriteModeBoundException(
-            $"MCP server allow-list refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
+            $"MCP server allow-list refused the deploy of '{workload.WorkloadName}': {text}. The list is the " +
+            "cluster's operator.mcpServerAllowList and no workload value can set it; a mesh adapter needs a chart " +
             $"version that renders {WorkloadMcpServerAllowListProof.EnvironmentVariable} from " +
             $"{WorkloadContextValuesBuilder.McpServerAllowListPath}.");
     }

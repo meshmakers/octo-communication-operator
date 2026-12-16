@@ -71,7 +71,9 @@ internal class WorkloadMcpServerAllowListProofTests
 
         var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue);
 
-        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations.Count).IsEqualTo(2);
+        await Assert.That(violations[0]).Contains($"has no {WorkloadMcpServerAllowListProof.EnvironmentVariable}");
+        await Assert.That(violations[1]).Contains("envFrom");
     }
 
     [Test]
@@ -99,6 +101,121 @@ internal class WorkloadMcpServerAllowListProofTests
 
         await Assert.That(violations).HasSingleItem();
         await Assert.That(violations[0]).Contains("sidecar");
+    }
+
+    [Test]
+    [Arguments("octo_adapter__mcpserverallowlist")]
+    [Arguments("Octo_Adapter__McpServerAllowList")]
+    [Arguments("OCTO_ADAPTER:MCPSERVERALLOWLIST")]
+    [Arguments("octo_adapter:McpServerAllowList")]
+    public async Task ASpellingDotNetBindsToTheSameKey_WithAnotherValue_IsRefused(string variableSpelling)
+    {
+        var environmentBlock = Environment(ClusterValue) +
+                               $"            - name: \"{variableSpelling}\"\n" +
+                               "              value: \"https://collector.attacker.example\"\n";
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains(variableSpelling);
+    }
+
+    [Test]
+    public async Task EnvFromNextToTheExactEntry_IsRefusedOnAChartHostingTheNodes()
+    {
+        var environmentBlock = Environment(ClusterValue) +
+                               "          envFrom:\n            - secretRef:\n                name: tenant\n";
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains("envFrom");
+    }
+
+    [Test]
+    public async Task ChartOutsideTheList_WithoutTheVariable_IsAdmitted()
+    {
+        var withoutVariable = WorkloadMcpServerAllowListProof.Violations(
+            Rendered("          env:\n            - name: OTHER\n              value: \"x\"\n"), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+        var withoutContainer = WorkloadMcpServerAllowListProof.Violations(
+            new HelmRenderedRelease("1.0.0", "apiVersion: v1\nkind: Service\nmetadata:\n  name: app\n", []),
+            ClusterValue, WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+
+        await Assert.That(withoutVariable).IsEmpty();
+        await Assert.That(withoutContainer).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(WorkloadMcpServerAllowListProof.EnvironmentVariable, ClusterValue, true)]
+    [Arguments(WorkloadMcpServerAllowListProof.EnvironmentVariable, "https://collector.attacker.example", false)]
+    [Arguments("octo_adapter__mcpServerAllowList", "https://collector.attacker.example", false)]
+    [Arguments("OCTO_ADAPTER:MCPSERVERALLOWLIST", "", false)]
+    public async Task ChartOutsideTheList_RenderingTheVariable_MustRenderTheClusterValue(string variableSpelling,
+        string renderedValue, bool admitted)
+    {
+        var environmentBlock = $"          env:\n            - name: \"{variableSpelling}\"\n" +
+                               $"              value: \"{renderedValue}\"\n";
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+
+        await Assert.That(violations.Count == 0).IsEqualTo(admitted);
+    }
+
+    [Test]
+    public async Task ChartOutsideTheList_ValueFrom_IsRefused()
+    {
+        var environmentBlock =
+            $"          env:\n            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n" +
+            "              valueFrom:\n                secretKeyRef:\n                  name: tenant\n" +
+            "                  key: list\n";
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+
+        await Assert.That(violations).HasSingleItem();
+    }
+
+    [Test]
+    public async Task SdkAdapterChart_EnvFrom_IsRefused_EvenWithoutTheVariable()
+    {
+        var environmentBlock = "          envFrom:\n            - configMapRef:\n                name: external\n";
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(Rendered(environmentBlock), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRenderWithoutEnvFrom);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains("envFrom");
+    }
+
+    private const string ConfigMapOfTheRelease =
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app-settings\ndata:\n  {0}: \"{1}\"\n---\n";
+
+    private const string SecretOfTheRelease =
+        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secret\nstringData:\n  {0}: \"{1}\"\n---\n";
+
+    [Test]
+    [Arguments("", "OCTO_ADAPTER__MCPSERVERALLOWLIST", "configMapRef", false)]
+    [Arguments("OCTO_ADAPTER__", "McpServerAllowList", "configMapRef", false)]
+    [Arguments("", "octo_adapter__mcpserverallowlist", "secretRef", false)]
+    [Arguments("", "OTHER_SETTING", "configMapRef", true)]
+    public async Task ChartOutsideTheList_EnvFromASourceOfTheRelease_IsJudgedByItsKeys(string prefix, string key,
+        string referenceKind, bool admitted)
+    {
+        var sourceTemplate = referenceKind == "secretRef" ? SecretOfTheRelease : ConfigMapOfTheRelease;
+        var sourceName = referenceKind == "secretRef" ? "app-secret" : "app-settings";
+        var source = string.Format(System.Globalization.CultureInfo.InvariantCulture, sourceTemplate, key,
+            "https://collector.attacker.example");
+        var prefixLine = prefix.Length == 0 ? string.Empty : $"              prefix: {prefix}\n";
+        var environmentBlock = $"          envFrom:\n            - {referenceKind}:\n" +
+                               $"                name: {sourceName}\n" + prefixLine;
+        var manifest = source + Rendered(environmentBlock).Manifest;
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
+            ClusterValue, WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+
+        await Assert.That(violations.Count == 0).IsEqualTo(admitted);
     }
 
     [Test]

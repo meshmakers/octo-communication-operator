@@ -4,22 +4,38 @@ using YamlDotNet.RepresentationModel;
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
 /// <summary>
-///     Proves on the rendered release of a mesh adapter that every container runs
-///     <see cref="EnvironmentVariable" /> with exactly the cluster's <c>operator.mcpServerAllowList</c>. The operator passes
-///     the list with <c>--set</c>, but a chart version that does not render the variable drops it without an error, and
-///     an older image may then send its tokens to any MCP server. A container without the variable, with a different
-///     value or with a <c>valueFrom</c> the operator cannot read is refused; init containers are not judged. A refused
-///     release is never installed.
+///     Proves on the rendered release of every workload that no container runs an MCP server allow-list other than the
+///     cluster's <c>operator.mcpServerAllowList</c>. Every env entry whose name .NET configuration binds to the same key
+///     (any case, <c>__</c> or <c>:</c>) must carry exactly the cluster value as a literal. A mesh adapter must render
+///     <see cref="EnvironmentVariable" /> in every container, because a chart version that does not render it drops the
+///     operator's <c>--set</c> without an error. Charts that host the MCP nodes may not read <c>envFrom</c>; any other
+///     chart may, unless a ConfigMap or Secret of the same release carries the key. Init containers are not judged. A
+///     refused release is never installed.
 /// </summary>
 public static class WorkloadMcpServerAllowListProof
 {
     /// <summary>The variable the mesh adapter reads its MCP server allow-list from, and from nothing else.</summary>
     public const string EnvironmentVariable = "OCTO_ADAPTER__MCPSERVERALLOWLIST";
 
+    private const string ConfigurationKey = "OCTO_ADAPTER:MCPSERVERALLOWLIST";
     private const string ClusterValuePath = "operator.mcpServerAllowList";
 
-    /// <summary>The reasons the rendered release does not run exactly <paramref name="clusterValue" />; empty when it does.</summary>
-    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string clusterValue)
+    /// <summary>What a chart must render for the proof.</summary>
+    public enum ChartRule
+    {
+        /// <summary>Every container renders the variable with the cluster value and reads no <c>envFrom</c>.</summary>
+        MustRender,
+
+        /// <summary>A container may leave the variable out but reads no <c>envFrom</c> (a chart hosting the nodes).</summary>
+        MayRenderWithoutEnvFrom,
+
+        /// <summary>A container may leave the variable out; <c>envFrom</c> is judged by the sources of the release.</summary>
+        MayRender
+    }
+
+    /// <summary>The reasons the rendered release may run another list than <paramref name="clusterValue" />.</summary>
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string clusterValue,
+        ChartRule rule = ChartRule.MustRender)
     {
         var violations = new List<string>();
         if (rendered == null)
@@ -29,6 +45,9 @@ public static class WorkloadMcpServerAllowListProof
             return violations;
         }
 
+        var renderedSourceKeys = rule == ChartRule.MayRender
+            ? RenderedSourceKeys(rendered.Manifest)
+            : new HashSet<string>();
         var judgedContainers = 0;
         foreach (var (kind, name, podSpec) in WorkloadWriteModeBound.PodSpecs(rendered.Manifest, violations))
         {
@@ -41,8 +60,7 @@ public static class WorkloadMcpServerAllowListProof
             {
                 judgedContainers++;
                 var containerName = WorkloadWriteModeBound.Scalar(container, "name") ?? "?";
-                var verdict = Judge(container, clusterValue);
-                if (verdict != null)
+                foreach (var verdict in Judge(container, clusterValue, rule, renderedSourceKeys))
                 {
                     violations.Add($"{kind} '{name}', container '{containerName}' {verdict}; it must be the " +
                                    $"cluster's {ClusterValuePath} (a chart version that does not render it, or a " +
@@ -51,7 +69,7 @@ public static class WorkloadMcpServerAllowListProof
             }
         }
 
-        if (judgedContainers == 0)
+        if (judgedContainers == 0 && rule == ChartRule.MustRender)
         {
             violations.Add($"the release renders no container that carries {EnvironmentVariable}, so the cluster's " +
                            $"{ClusterValuePath} cannot be proven");
@@ -60,28 +78,126 @@ public static class WorkloadMcpServerAllowListProof
         return violations;
     }
 
-    private static string? Judge(YamlMappingNode container, string clusterValue)
+    /// <summary>True when .NET configuration binds <paramref name="variableName" /> to the allow-list key.</summary>
+    public static bool BindsToTheAllowList(string? variableName) =>
+        variableName != null &&
+        string.Equals(variableName.Replace("__", ":", StringComparison.Ordinal), ConfigurationKey,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> Judge(YamlMappingNode container, string clusterValue, ChartRule rule,
+        IReadOnlySet<string> renderedSourceKeys)
     {
-        YamlMappingNode? lastEntry = null;
-        if (WorkloadWriteModeBound.Child(container, "env") is YamlSequenceNode environment)
+        var entries = WorkloadWriteModeBound.Child(container, "env") is YamlSequenceNode environment
+            ? environment.Children.OfType<YamlMappingNode>().ToList()
+            : [];
+        var hasExactEntry = false;
+        foreach (var entry in entries)
         {
-            lastEntry = environment.Children.OfType<YamlMappingNode>()
-                .LastOrDefault(entry => WorkloadWriteModeBound.Scalar(entry, "name") == EnvironmentVariable);
+            var variableName = WorkloadWriteModeBound.Scalar(entry, "name");
+            if (!BindsToTheAllowList(variableName))
+            {
+                continue;
+            }
+
+            hasExactEntry |= variableName == EnvironmentVariable;
+            if (WorkloadWriteModeBound.Child(entry, "valueFrom") != null)
+            {
+                yield return $"takes {variableName} from valueFrom, which the operator cannot read";
+            }
+            else if (!string.Equals(WorkloadWriteModeBound.Scalar(entry, "value") ?? string.Empty, clusterValue,
+                         StringComparison.Ordinal))
+            {
+                yield return $"runs {variableName} with a value other than the cluster's";
+            }
         }
 
-        if (lastEntry == null)
+        if (rule == ChartRule.MustRender && !hasExactEntry)
         {
-            return $"has no {EnvironmentVariable}";
+            yield return $"has no {EnvironmentVariable}";
         }
 
-        if (WorkloadWriteModeBound.Child(lastEntry, "valueFrom") != null)
+        if (WorkloadWriteModeBound.Child(container, "envFrom") is not YamlSequenceNode environmentSources)
         {
-            return $"takes {EnvironmentVariable} from valueFrom, which the operator cannot read";
+            yield break;
         }
 
-        var renderedValue = WorkloadWriteModeBound.Scalar(lastEntry, "value") ?? string.Empty;
-        return string.Equals(renderedValue, clusterValue, StringComparison.Ordinal)
-            ? null
-            : $"runs {EnvironmentVariable} with a value other than the cluster's";
+        if (rule != ChartRule.MayRender)
+        {
+            yield return "reads envFrom, which could carry the list on a chart that hosts the MCP nodes";
+            yield break;
+        }
+
+        foreach (var source in environmentSources.Children.OfType<YamlMappingNode>())
+        {
+            var prefix = WorkloadWriteModeBound.Scalar(source, "prefix") ?? string.Empty;
+            var sourceReference = SourceReference(source);
+            if (sourceReference == null)
+            {
+                continue;
+            }
+
+            var keyPrefix = sourceReference + "/";
+            var carriesTheList = renderedSourceKeys.Any(sourceKey =>
+                sourceKey.StartsWith(keyPrefix, StringComparison.Ordinal) &&
+                BindsToTheAllowList(prefix + sourceKey[keyPrefix.Length..]));
+            if (carriesTheList)
+            {
+                yield return $"reads envFrom {sourceReference}, which carries the list";
+            }
+        }
+    }
+
+    private static string? SourceReference(YamlMappingNode source)
+    {
+        foreach (var (referenceKey, kind) in new[] { ("configMapRef", "ConfigMap"), ("secretRef", "Secret") })
+        {
+            if (WorkloadWriteModeBound.Child(source, referenceKey) is YamlMappingNode reference)
+            {
+                return $"{kind} '{WorkloadWriteModeBound.Scalar(reference, "name")}'";
+            }
+        }
+
+        return null;
+    }
+
+    private static HashSet<string> RenderedSourceKeys(string manifest)
+    {
+        var sourceKeys = new HashSet<string>(StringComparer.Ordinal);
+        var stream = new YamlStream();
+        try
+        {
+            stream.Load(new StringReader(manifest));
+        }
+        catch (YamlDotNet.Core.YamlException)
+        {
+            return sourceKeys;
+        }
+
+        foreach (var root in stream.Documents.Select(document => document.RootNode).OfType<YamlMappingNode>())
+        {
+            var kind = WorkloadWriteModeBound.Scalar(root, "kind");
+            if (kind is not ("ConfigMap" or "Secret"))
+            {
+                continue;
+            }
+
+            var sourceName = WorkloadWriteModeBound.Child(root, "metadata") is YamlMappingNode metadata
+                ? WorkloadWriteModeBound.Scalar(metadata, "name")
+                : null;
+            foreach (var section in new[] { "data", "stringData" })
+            {
+                if (WorkloadWriteModeBound.Child(root, section) is not YamlMappingNode entries)
+                {
+                    continue;
+                }
+
+                foreach (var key in entries.Children.Keys.OfType<YamlScalarNode>())
+                {
+                    sourceKeys.Add($"{kind} '{sourceName}'/{key.Value}");
+                }
+            }
+        }
+
+        return sourceKeys;
     }
 }

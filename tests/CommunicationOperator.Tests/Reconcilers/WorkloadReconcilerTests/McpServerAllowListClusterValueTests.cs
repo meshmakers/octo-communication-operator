@@ -157,14 +157,64 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task DeployAsync_ChartOutsideTheList_IsNotJudged()
+    [Arguments("voest-app", null)]
+    [Arguments("voest-app", "")]
+    [Arguments("octo-eda-adapter", "https://mcp.example.test")]
+    public async Task DeployAsync_ChartOutsideTheList_RenderingATenantList_IsRefusedBeforeSecretAndInstall(
+        string chartName, string? clusterValue)
     {
-        Options.McpServerAllowList = "https://mcp.example.test";
+        Options.McpServerAllowList = clusterValue;
         RenderAdapter(TenantChosenServer);
+        var dto = AdapterDto(chartName, new[]
+        {
+            new ValueOverrideDto { Path = "secrets.x", Value = "s", IsSecret = true },
+        });
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(refusal!.Message).Contains(WorkloadMcpServerAllowListProof.EnvironmentVariable);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_ChartOutsideTheList_RenderingTheClusterList_IsInstalledWithoutSet()
+    {
+        Options.McpServerAllowList = " https://mcp.example.test ";
+        RenderAdapter("https://mcp.example.test");
 
         await Reconciler.DeployAsync(AdapterDto("voest-app"), CancellationToken.None);
 
         await InstalledWithAllowList(null);
+    }
+
+    [Test]
+    public async Task DeployAsync_EdaAdapterWithEnvFrom_IsRefusedBeforeSecretAndInstall()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-eda-adapter:1\n" +
+                "          env:\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                $"            - name: {WorkloadWriteModeBound.TypeRolesEnvironmentVariable}\n" +
+                "              value: \"AuditOnly\"\n" +
+                "          envFrom:\n            - configMapRef:\n                name: tenant-settings\n",
+                []));
+
+        var refusal = await Assert.That(async () =>
+                await Reconciler.DeployAsync(AdapterDto("octo-eda-adapter"), CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(refusal!.Message).Contains("envFrom");
+        await Assert.That(refusal.Message).Contains("MCP server allow-list");
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
     }
 
     private const string InstalledOldChart = "1.0.0";
