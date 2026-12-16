@@ -18,6 +18,12 @@ public static class WorkloadTenantValueKeys
     private const int MaximumDepth = 32;
     private const int MaximumNodes = 10_000;
     private const int MaximumValueLength = 256;
+    private const string ServiceAccountClientSecretKey = "secrets.serviceAccountClientSecret";
+
+    private static readonly HashSet<string> PlainTags = new(StringComparer.Ordinal)
+    {
+        "tag:yaml.org,2002:str", "tag:yaml.org,2002:int", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"
+    };
 
     private static readonly Regex PlainNumber = new(@"^[0-9]{1,9}\z", RegexOptions.CultureInvariant);
     private static readonly Regex PlainWord = new(@"^[A-Za-z][A-Za-z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
@@ -34,7 +40,7 @@ public static class WorkloadTenantValueKeys
         ["dataPermissions.defaultWriteMode"] = PlainWord,
         ["dataPermissions.typeRolesMode"] = PlainWord,
         ["serviceAccountClientId"] = ClientIdentifier,
-        ["secrets.serviceAccountClientSecret"] = null
+        [ServiceAccountClientSecretKey] = null
     };
 
     /// <summary>Keys a workload may set with everything below them; every value below is a single line.</summary>
@@ -65,6 +71,12 @@ public static class WorkloadTenantValueKeys
             }
 
             var keyPath = valueOverride.Path.Trim();
+            if (valueOverride.IsSecret && keyPath != ServiceAccountClientSecretKey)
+            {
+                violations.Add($"ValueOverride key '{keyPath}' is secret-flagged");
+                continue;
+            }
+
             var valueNode = valueOverride.IsSecret ? null : new YamlScalarNode(valueOverride.Value);
             JudgeLeaf(violations, "ValueOverride", keyPath, valueNode);
         }
@@ -163,6 +175,11 @@ public static class WorkloadTenantValueKeys
                 return leaves;
             }
 
+            if (!HasOnlyPlainTags(document.RootNode))
+            {
+                violations.Add("ValuesYaml holds an explicit tag other than !!str, !!int, !!map or !!seq");
+            }
+
             switch (document.RootNode)
             {
                 case YamlMappingNode rootMapping:
@@ -177,6 +194,18 @@ public static class WorkloadTenantValueKeys
         }
 
         return leaves;
+    }
+
+    private static bool HasOnlyPlainTags(YamlNode node)
+    {
+        var hasPlainTag = node.Tag.IsEmpty || node.Tag.IsNonSpecific || PlainTags.Contains(node.Tag.Value);
+        return hasPlainTag && node switch
+        {
+            YamlMappingNode mapping => mapping.Children.All(entry =>
+                HasOnlyPlainTags(entry.Key) && HasOnlyPlainTags(entry.Value)),
+            YamlSequenceNode sequence => sequence.Children.All(HasOnlyPlainTags),
+            _ => true
+        };
     }
 
     private static bool IsWithinLimits(YamlNode node, int depth, ref int visitedNodeCount)

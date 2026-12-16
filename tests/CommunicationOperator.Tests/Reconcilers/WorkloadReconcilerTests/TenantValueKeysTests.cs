@@ -136,6 +136,44 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    [Arguments("replicaCount")]
+    [Arguments("resources.limits.cpu")]
+    [Arguments("serviceAccountClientId")]
+    public async Task SecretFlaggedOverrideOnAnyOtherAllowedKey_IsRefusedBeforeAnything(string path)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = "x", IsSecret = true } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), $"key '{path}' is secret-flagged");
+    }
+
+    [Test]
+    [Arguments("logLevel: !!binary RGVidWcKT0NUT19YOiB5\n")]
+    [Arguments("resources:\n  limits:\n    memory: !!binary MUdpCiAgICBjcHU6IDE=\n")]
+    [Arguments("serviceAccountClientId: !!binary YWRhcHRlcgpjbGllbnQ=\n")]
+    [Arguments("nodeSelector:\n  ? !!binary em9uZQ==\n  : a\n")]
+    [Arguments("affinity:\n  x: !custom a\n")]
+    [Arguments("replicaCount: !!timestamp 2001-12-14\n")]
+    public async Task ATagOtherThanAPlainStringOrNumber_IsRefusedBeforeAnything(string valuesYaml)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), "explicit tag");
+    }
+
+    [Test]
+    public async Task PlainStringAndNumberTags_StillDeploy()
+    {
+        RenderAdapter();
+
+        await Reconciler.DeployAsync(AdapterDto(true, "replicaCount: !!int 2\nlogLevel: !!str Debug\nnodeSelector: !!map\n  zone: a\n"),
+            CancellationToken.None);
+
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
     public async Task ValuesYamlBelowTheServiceAccountSecret_IsRefusedBeforeAnything()
     {
         RenderAdapter();

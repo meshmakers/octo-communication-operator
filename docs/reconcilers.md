@@ -285,7 +285,8 @@ form that key takes:
 - **Scalar keys, nothing below them:** `replicaCount` and `terminationGracePeriodSeconds` take a plain number (digits
   only); `logLevel`, `logLevelRoot`, `runtimeReadGuard.mode`, `dataPermissions.defaultWriteMode` and
   `dataPermissions.typeRolesMode` a plain word; `serviceAccountClientId` a client id; `secrets.serviceAccountClientSecret`
-  a single line (a secret-flagged ValueOverride is not read). Charts render some of them unquoted at pod-spec level
+  a single line (a secret-flagged ValueOverride is not read; on any other key a secret-flagged ValueOverride is
+  refused). Charts render some of them unquoted at pod-spec level
   (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
 - **Map keys, with everything below them:** `resources`, `autoscaling`, `nodeSelector`, `tolerations`, `affinity`;
   every key and value below them is a single line of at most 256 characters.
@@ -304,7 +305,9 @@ alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, whi
 value) and becomes the workload's deploy status. A `ValuesYaml` that is no YAML (duplicate keys included), no mapping,
 deeper than 32 levels or larger than 10,000 nodes after its aliases are followed is refused too; the limit is checked
 before anything walks the aliases, so an alias bomb cannot exhaust the shared operator. Merge keys (`<<`), aliases,
-tags, quoted dotted keys and further documents are judged by the keys they produce. The check runs right after the
+quoted dotted keys and further documents are judged by the keys they produce. An explicit tag other than `!!str`,
+`!!int`, `!!map` or `!!seq` (on a key or a value) is refused: the check reads the raw text of a scalar, while helm
+decodes the tag, so `!!binary` would hand helm a multi-line string the check had read as a plain word. The check runs right after the
 repository check and before `AppendClusterSecrets`, so a refused deploy writes no Secret, adds no helm repository and
 starts no helm run. It applies in every mode of the workload allow-list (it has no Audit mode), and the operator's own
 `--set` values and context layer are not judged. Workloads without `ReceivesClusterSecrets` are not judged by it.
@@ -312,6 +315,13 @@ starts no helm run. It applies in every mode of the workload allow-list (it has 
 A reconciliation that finds its desired state already deployed (AB#6471) returns before the check: a release
 installed before this rule with a refused key keeps running until its next deploy or changed reconciliation, which
 is then refused. Tests: `WorkloadReconcilerTests/TenantValueKeysTests.cs`.
+
+**Required rollout order.** A workload with `ReceivesClusterSecrets` whose own values set a key outside the list is
+refused from this operator version on, so such a workload must drop the key or `ReceivesClusterSecrets` before the
+operator is rolled out. Known case: the meshmakers-app accounting host (`MeshmakersAccounting.Host` blueprint,
+`seed-data/entities.yaml`) sets `ReceivesClusterSecrets: true` with ten ValueOverrides outside the list (`publicUri`,
+`rootTenantId`, `clientId`, `authorityUrl`, `apiUrl` and the service URLs); every changed deploy of it is refused until
+its seed changes. The running release keeps running.
 
 ## Workload Allow-List: the Operator's Second Gate
 
