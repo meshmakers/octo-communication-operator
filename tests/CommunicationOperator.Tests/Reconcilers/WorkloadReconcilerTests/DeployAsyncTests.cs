@@ -385,12 +385,16 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    [Arguments("Enforce", "Off")]
-    [Arguments("Enforce", "AuditOnly")]
-    [Arguments("AuditOnly", "Off")]
-    public async Task DeployAsync_MeshAdapter_PassesClusterWriteModeAsLowerBoundOverWorkloadValues(
-        string clusterMode, string workloadMode)
+    [Arguments("octo-mesh-adapter", "Enforce", "Off")]
+    [Arguments("octo-mesh-adapter", "Enforce", "AuditOnly")]
+    [Arguments("octo-mesh-adapter", "AuditOnly", "Off")]
+    [Arguments("octo-eda-adapter", "Enforce", "Off")]
+    [Arguments("octo-eda-adapter", "Enforce", "AuditOnly")]
+    [Arguments("octo-eda-adapter", "AuditOnly", "Off")]
+    public async Task DeployAsync_EngineAdapter_PassesClusterWriteModeAsLowerBoundOverWorkloadValues(
+        string chart, string clusterMode, string workloadMode)
     {
+        // The EDA adapter hosts the runtime engine too, so the same bound reaches its chart.
         // AB#10093, Odin's decision 6720715: a workload may not lower the default writer mode below the cluster's.
         // The workload tries both of its own layers (ValuesYaml and a ValueOverride), also on the bound's own path;
         // the bound travels with --set, which helm applies after every -f file, so the workload cannot reach it.
@@ -402,7 +406,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             new ValueOverrideDto { Path = "dataPermissions.minimumWriteMode", Value = "Off" },
         }) with
         {
-            ChartName = "octo-mesh-adapter",
+            ChartName = chart,
             ValuesYaml = $"dataPermissions:\n  defaultWriteMode: \"{workloadMode}\"\n  minimumWriteMode: \"Off\"\n",
         };
 
@@ -435,12 +439,16 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 []));
 
     [Test]
-    [Arguments(null)]
-    [Arguments("AuditOnly")]
-    [Arguments("Off")]
+    [Arguments("octo-mesh-adapter", null)]
+    [Arguments("octo-mesh-adapter", "AuditOnly")]
+    [Arguments("octo-mesh-adapter", "Off")]
+    [Arguments("octo-eda-adapter", null)]
+    [Arguments("octo-eda-adapter", "AuditOnly")]
+    [Arguments("octo-eda-adapter", "Off")]
     public async Task DeployAsync_EnforceCluster_RenderedAdapterBelowTheBound_IsRefusedBeforeSecretAndInstall(
-        string? renderedMode)
+        string chart, string? renderedMode)
     {
+        // An EDA chart released before it renders no mode; under an Enforce cluster it is refused as well.
         // Kassandra round 1, finding 1: the workload pins a chart version that does not read the bound (renders no mode
         // or its own lower one). The --set alone would be dropped without an error; the rendered release is refused.
         Options.DefaultWriteMode = "Enforce";
@@ -448,7 +456,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         var dto = BaseDto(new[]
         {
             new ValueOverrideDto { Path = "secrets.x", Value = "s", IsSecret = true },
-        }) with { ChartName = "octo-mesh-adapter" };
+        }) with { ChartName = chart };
 
         var ex = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
             .Throws<WorkloadWriteModeBoundException>();
@@ -460,11 +468,13 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task DeployAsync_EnforceCluster_RenderedAdapterAtTheBound_Installs()
+    [Arguments("octo-mesh-adapter")]
+    [Arguments("octo-eda-adapter")]
+    public async Task DeployAsync_EnforceCluster_RenderedAdapterAtTheBound_Installs(string chart)
     {
         Options.DefaultWriteMode = "Enforce";
         RenderAdapterWithMode("Enforce");
-        var dto = BaseDto() with { ChartName = "octo-mesh-adapter" };
+        var dto = BaseDto() with { ChartName = chart };
 
         await Reconciler.DeployAsync(dto, CancellationToken.None);
 
@@ -537,11 +547,14 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 []));
 
     [Test]
-    [Arguments("Enforce", "Off")]
-    [Arguments("Enforce", "AuditOnly")]
-    [Arguments("AuditOnly", "Off")]
-    public async Task DeployAsync_MeshAdapter_PassesClusterTypeRolesModeAsLowerBoundOverWorkloadValues(
-        string clusterMode, string workloadMode)
+    [Arguments("octo-mesh-adapter", "Enforce", "Off")]
+    [Arguments("octo-mesh-adapter", "Enforce", "AuditOnly")]
+    [Arguments("octo-mesh-adapter", "AuditOnly", "Off")]
+    [Arguments("octo-eda-adapter", "Enforce", "Off")]
+    [Arguments("octo-eda-adapter", "Enforce", "AuditOnly")]
+    [Arguments("octo-eda-adapter", "AuditOnly", "Off")]
+    public async Task DeployAsync_EngineAdapter_PassesClusterTypeRolesModeAsLowerBoundOverWorkloadValues(
+        string chart, string clusterMode, string workloadMode)
     {
         // AB#10577 abuse case: a workload tries to lower the per-type writer sets below the cluster's mode through both
         // of its own layers, also on the bound's own path; the bound travels with --set and wins.
@@ -553,7 +566,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             new ValueOverrideDto { Path = "dataPermissions.minimumTypeRolesMode", Value = "Off" },
         }) with
         {
-            ChartName = "octo-mesh-adapter",
+            ChartName = chart,
             ValuesYaml = $"dataPermissions:\n  typeRolesMode: \"{workloadMode}\"\n  minimumTypeRolesMode: \"Off\"\n",
         };
 

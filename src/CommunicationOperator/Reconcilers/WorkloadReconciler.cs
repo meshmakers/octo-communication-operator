@@ -237,6 +237,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--set--\n" + WorkloadContextValuesBuilder.MinimumTypeRolesModePath + "=" + minimumTypeRolesMode;
         }
 
+        // The same for the lower bound of the node read guard mode; absent while the cluster sets no mode.
+        var minimumReadMode = WorkloadContextValuesBuilder.MinimumReadMode(options, workload.ChartName);
+        if (minimumReadMode is not null)
+        {
+            setPart += "\n--set--\n" + WorkloadContextValuesBuilder.MinimumReadModePath + "=" + minimumReadMode;
+        }
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
@@ -374,6 +381,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     setValues[WorkloadContextValuesBuilder.MinimumTypeRolesModePath] = minimumTypeRolesMode;
                 }
 
+                // The lower bound of the node read guard mode - only while the cluster sets one
+                // (operator.runtimeReadGuardMode) and only for the adapter charts that read it; a workload may raise
+                // its mode (runtimeReadGuard.mode), never lower it below the cluster's.
+                var minimumReadMode = WorkloadContextValuesBuilder.MinimumReadMode(_options, workload.ChartName);
+                if (minimumReadMode is not null)
+                {
+                    setValues[WorkloadContextValuesBuilder.MinimumReadModePath] = minimumReadMode;
+                }
+
                 // AB#4917 + AB#5350: one decision, one --set. The replica count a deploy runs with
                 // is either the hibernation pin or the live count of what is already running; two
                 // --set replicaCount= values on one command line would be resolved by argument
@@ -442,6 +458,16 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                             WorkloadContextValuesBuilder.MinimumTypeRolesModePath),
                         typeRolesCheckBound, workload, release, "Type roles mode (AB#10577)",
                         WorkloadContextValuesBuilder.MinimumTypeRolesModePath);
+                }
+
+                // The same proof for the node read guard (a chart before the adapter-chart story drops
+                // runtimeReadGuard.minimumMode without an error). Only under a bound: without a cluster mode nothing is
+                // passed and nothing is judged.
+                if (minimumReadMode is not null)
+                {
+                    ApplyWriteModeBound(WorkloadWriteModeBound.ReadGuardViolations(rendered, minimumReadMode),
+                        minimumReadMode, workload, release, "Read guard mode",
+                        WorkloadContextValuesBuilder.MinimumReadModePath);
                 }
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -

@@ -481,14 +481,27 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("", "AuditOnly")]
     [Arguments("enforce", "AuditOnly")]
     [Arguments("LogOnly", "AuditOnly")]
-    public async Task MinimumWriteMode_MeshAdapter_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
+    public async Task MinimumWriteMode_EngineAdapters_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
     {
-        // AB#10093, Odin's decision 6720715: the cluster's mode is the lower bound of every mesh adapter; without a
-        // valid cluster mode the bound is the engine default AuditOnly, so no workload can switch the rule Off itself.
-        var bound = WorkloadContextValuesBuilder.MinimumWriteMode(
-            new OperatorOptions { DefaultWriteMode = clusterMode }, "octo-mesh-adapter");
+        // The cluster's mode is the lower bound of every adapter that hosts the
+        // runtime engine (also the EDA adapter); without a valid cluster mode the bound is the engine default
+        // AuditOnly, so no workload can switch the rule Off itself.
+        foreach (var chart in new[] { "octo-mesh-adapter", "octo-eda-adapter" })
+        {
+            var bound = WorkloadContextValuesBuilder.MinimumWriteMode(
+                new OperatorOptions { DefaultWriteMode = clusterMode }, chart);
 
-        await Assert.That(bound).IsEqualTo(expected);
+            await Assert.That(bound).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    public async Task ChartsReadingMinimumWriteMode_AreTheMeshAndEdaAdapter()
+    {
+        // The EDA adapter hosts the runtime engine through the mesh-adapter SDK, so the cluster's writer modes
+        // and their dry-run proof apply to its chart as to the mesh adapter's.
+        await Assert.That(WorkloadContextValuesBuilder.ChartsReadingMinimumWriteMode.OrderBy(c => c, StringComparer.Ordinal))
+            .IsEquivalentTo(new[] { "octo-eda-adapter", "octo-mesh-adapter" });
     }
 
     [Test]
@@ -496,6 +509,8 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("voest-app")]
     [Arguments("octo-mesh-adapter-fork")]
     [Arguments("OCTO-MESH-ADAPTER")]
+    [Arguments("OCTO-EDA-ADAPTER")]
+    [Arguments("octo-eda-adapter-fork")]
     public async Task MinimumWriteMode_OtherCharts_PassNoBound(string? chartName)
     {
         var bound = WorkloadContextValuesBuilder.MinimumWriteMode(
@@ -581,15 +596,19 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("enforce", "Enforce")]
     [Arguments("off", "Enforce")]
     [Arguments("LogOnly", "Enforce")]
-    public async Task MinimumTypeRolesMode_MeshAdapter_IsTheClusterModeEnforceOnInvalidOrNone(string? clusterMode,
+    public async Task MinimumTypeRolesMode_EngineAdapters_IsTheClusterModeEnforceOnInvalidOrNone(string? clusterMode,
         string? expected)
     {
-        // AB#10577: the cluster's mode is the lower bound of every mesh adapter; unset passes no bound (no workload
-        // changes, the chart keeps the engine default as its floor); an invalid value binds Enforce (fail closed).
-        var bound = WorkloadContextValuesBuilder.MinimumTypeRolesMode(
-            new OperatorOptions { TypeRolesMode = clusterMode }, "octo-mesh-adapter");
+        // The cluster's mode is the lower bound of every engine adapter (also the EDA adapter); unset
+        // passes no bound (no workload changes, the chart keeps the engine default as its floor); an invalid value binds
+        // Enforce (fail closed).
+        foreach (var chart in new[] { "octo-mesh-adapter", "octo-eda-adapter" })
+        {
+            var bound = WorkloadContextValuesBuilder.MinimumTypeRolesMode(
+                new OperatorOptions { TypeRolesMode = clusterMode }, chart);
 
-        await Assert.That(bound).IsEqualTo(expected);
+            await Assert.That(bound).IsEqualTo(expected);
+        }
     }
 
     [Test]
@@ -613,11 +632,15 @@ internal class WorkloadContextValuesBuilderTests
     [Arguments("Off", "Off")]
     [Arguments("Enforce", "Enforce")]
     [Arguments("off", "Enforce")]
-    public async Task TypeRolesModeCheckBound_MeshAdapter_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
+    public async Task TypeRolesModeCheckBound_EngineAdapters_IsTheClusterModeOrAuditOnly(string? clusterMode, string expected)
     {
-        // AB#10577: the rendered release is always checked - against the cluster's mode, else the engine default.
-        await Assert.That(WorkloadContextValuesBuilder.TypeRolesModeCheckBound(
-            new OperatorOptions { TypeRolesMode = clusterMode }, "octo-mesh-adapter")).IsEqualTo(expected);
+        // The rendered release is always checked - against the cluster's mode, else the engine default
+        // (also the EDA adapter's).
+        foreach (var chart in new[] { "octo-mesh-adapter", "octo-eda-adapter" })
+        {
+            await Assert.That(WorkloadContextValuesBuilder.TypeRolesModeCheckBound(
+                new OperatorOptions { TypeRolesMode = clusterMode }, chart)).IsEqualTo(expected);
+        }
     }
 
     [Test]
