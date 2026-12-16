@@ -37,8 +37,12 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     // (also when that failed). A DeploymentSite CR reconcile registers its site through RegisterDeploymentSiteAsync,
     // and the controller replays the site's queued workloads on that registration; registered before the
     // declaration, the controller would take this operator for one without agent host support. So the CR path waits
-    // here. Replaced by a pending gate when a connection is created and at the start of every connect callback.
+    // here, and so does the registration retry loop. Replaced by a pending gate when a connection is created and at the
+    // start of every connect callback, before the callback resets the registration state.
     private volatile TaskCompletionSource _workloadTypesDeclared = NewDeclarationGate();
+
+    // The host's stopping token, set at the start of ExecuteAsync; ends a held CR-path registration on shutdown.
+    private CancellationToken _stoppingToken = CancellationToken.None;
 
     // Latches to 1 the first time a controller rejects
     // ReportWorkloadDeploymentProgressAsync with HubException (older
@@ -100,7 +104,8 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     public bool IsConnected => _client?.IsAlive ?? false;
 
     /// <inheritdoc />
-    public async Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId)
+    public async Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId,
+        CancellationToken cancellationToken = default)
     {
         var client = _client;
         if (client == null || !client.IsAlive)
@@ -110,7 +115,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 tenantId, deploymentSiteRtId);
             return false;
         }
-        if (!await WaitForWorkloadTypeDeclarationAsync(tenantId, deploymentSiteRtId))
+        if (!await WaitForWorkloadTypeDeclarationAsync(tenantId, deploymentSiteRtId, cancellationToken))
         {
             return false;
         }
@@ -246,6 +251,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _stoppingToken = stoppingToken;
         if (string.IsNullOrWhiteSpace(_options.CommunicationControllerUri))
         {
             _logger.LogWarning(
@@ -277,17 +283,19 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // connection but fails now would otherwise keep a stale
             // IsRegistered=true and be invisible to the periodic retry loop.
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();
-            deploymentSiteService.ResetRegistrationState();
 
-            // Hold the CR-path registrations (RegisterDeploymentSiteAsync) until this connection declared its
-            // workload kinds. The gate of the first connect is the pending one set when the client was created; on a
-            // reconnect the previous connection's gate is completed, so a new pending one replaces it here.
+            // Hold the CR-path registrations (RegisterDeploymentSiteAsync) and the registration retry loop until this
+            // connection declared its workload kinds. The gate of the first connect is the pending one set when the
+            // client was created; on a reconnect the previous connection's gate is completed, so a new pending one
+            // replaces it here - before the reset below, so a retry tick never sees a reset site and a completed gate.
             var declaration = _workloadTypesDeclared;
             if (declaration.Task.IsCompleted)
             {
                 declaration = NewDeclarationGate();
                 _workloadTypesDeclared = declaration;
             }
+
+            deploymentSiteService.ResetRegistrationState();
 
             DeployedDeploymentSiteDto[] deployedDeploymentSites;
             try
@@ -551,11 +559,25 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 continue;
             }
 
+            if (!IsWorkloadTypeDeclarationCompleted)
+            {
+                // AB#11118: the current connection has not declared its workload kinds yet (its connect callback is
+                // still running). A registration replays the site's queued workloads, so it must not reach the
+                // controller before the declaration; the connect callback registers every owned site after it.
+                continue;
+            }
+
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();
             var now = DateTimeOffset.UtcNow;
             foreach (var deploymentSite in deploymentSiteService.GetDeploymentSites()
                          .Where(p => !p.IsRegistered && p.NextRegistrationAttempt <= now))
             {
+                if (!IsWorkloadTypeDeclarationCompleted)
+                {
+                    // A reconnect started while this tick ran: leave the rest to that connect callback.
+                    break;
+                }
+
                 var tenantId = deploymentSite.Entity.Spec.TenantId;
                 var deploymentSiteRtId = deploymentSite.Entity.Spec.DeploymentSiteRtId;
                 var failuresBefore = deploymentSite.ConsecutiveRegistrationFailures;
@@ -943,7 +965,8 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     /// <see cref="DeclarationWaitTimeout"/> the registration is deferred (false): the site stays unregistered and the
     /// connect callback's replay or the retry loop registers it after the declaration.
     /// </summary>
-    private async Task<bool> WaitForWorkloadTypeDeclarationAsync(string tenantId, string deploymentSiteRtId)
+    private async Task<bool> WaitForWorkloadTypeDeclarationAsync(string tenantId, string deploymentSiteRtId,
+        CancellationToken cancellationToken)
     {
         var declaration = _workloadTypesDeclared.Task;
         if (declaration.IsCompleted)
@@ -951,9 +974,11 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             return true;
         }
 
+        // The hold ends with the caller's reconcile and with the host's shutdown, not only after the timeout.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stoppingToken);
         try
         {
-            await declaration.WaitAsync(DeclarationWaitTimeout);
+            await declaration.WaitAsync(DeclarationWaitTimeout, linked.Token);
             return true;
         }
         catch (TimeoutException)
@@ -963,7 +988,17 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 tenantId, deploymentSiteRtId);
             return false;
         }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            _logger.LogDebug(
+                "Canceled while waiting for the workload kind declaration; deferring RegisterDeploymentSiteAsync for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} (will be replayed after the declaration)",
+                tenantId, deploymentSiteRtId);
+            return false;
+        }
     }
+
+    /// <summary>True once the current connection declared its workload kinds (or the declaration failed).</summary>
+    private bool IsWorkloadTypeDeclarationCompleted => _workloadTypesDeclared.Task.IsCompleted;
 
     /// <summary>
     /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. A controller that pre-dates the method

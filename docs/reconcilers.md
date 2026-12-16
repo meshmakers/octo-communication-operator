@@ -156,13 +156,20 @@ the `WorkloadReconciler` over the `helm` CLI.
   list to the controller with `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller
   that pre-dates the method answers with a `HubException`, which is logged). The controller sends a kind only to an
   operator that declared it. A site registration replays the site's queued workloads, so no site registers on a
-  connection before its declaration: the connect callback declares before its replay, and a registration from a
+  connection before its declaration: the connect callback declares before its replay; a registration from a
   `DeploymentSite` CR reconcile (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`) waits until the current
-  connection declared (also released when the declaration failed; after `DeclarationWaitTimeout`, 30 s, it is
-  deferred to the replay or the retry loop). Residual: between a reconnect and the first line of its callback the
-  previous connection's completed gate still lets a CR registration through. Tests: `ExecuteAsyncTests`
+  connection declared (also released when the declaration failed; after `DeclarationWaitTimeout`, 30 s, or when
+  the reconcile's token or the host's shutdown cancels the wait, it is deferred to the replay or the retry loop);
+  and the registration retry loop skips its tick while the current connection has not declared. On a reconnect the
+  callback replaces the previous connection's completed gate with a pending one before it resets the registration
+  state, so no retry tick sees a reset site and a completed gate. Residual: between a reconnect and the first line
+  of its callback the previous connection's completed gate still lets a CR registration (and a retry of a site that
+  was already unregistered) through; the controller still sends a kind only to an operator that declared it, so the
+  deploy gate holds. Tests: `ExecuteAsyncTests`
   (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters`,
   `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`),
+  `ReconnectDeclarationGateTests` (retry tick and CR registration during a reconnect's declaration, canceled
+  reconcile, host shutdown),
   `AgentHostWorkloadDeployTests` (`Deploy_UnknownWorkloadType_InstallsNothing`,
   `Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing`, `DeclarationAndDeployGate_UseOneList`).
 

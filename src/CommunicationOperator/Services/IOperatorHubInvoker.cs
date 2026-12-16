@@ -27,7 +27,12 @@ public interface IOperatorHubInvoker
     /// </summary>
     /// <returns><c>true</c> only if the controller call actually ran; <c>false</c> when it was
     /// skipped/deferred (the connect callback or the retry loop registers the site later).</returns>
-    Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId);
+    /// <param name="tenantId">Tenant of the deployment site.</param>
+    /// <param name="deploymentSiteRtId">Runtime id of the deployment site.</param>
+    /// <param name="cancellationToken">Ends the wait for the connection's workload kind declaration (AB#11118); the
+    /// registration is then deferred (<c>false</c>).</param>
+    Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Invokes <c>IOperatorHub.UnregisterDeploymentSiteAsync</c>. Silently skips when
