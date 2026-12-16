@@ -310,6 +310,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             ApplyAllowList(WorkloadAllowList.RepositoryViolations(workload.RepositoryUrl, allowList), allowList,
                 workload, release);
 
+            // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
+            // before its secrets are appended.
+            RefuseDeniedTenantValueKeys(WorkloadTenantValueKeys.Violations(workload), workload, release);
+
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
             //    The resulting overrides flow through the normal secret-flagged
@@ -667,6 +671,35 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadWriteModeBoundException(
             $"{guard} refused the deploy of '{workload.WorkloadName}': {text}. Deploy a chart " +
             $"version that reads {boundPath}, or raise the workload's own mode.");
+    }
+
+    /// <summary>
+    /// Refuses the deploy of a workload with cluster secrets whose own values set a key outside
+    /// <see cref="WorkloadTenantValueKeys.AllowedKeys"/>, naming every refused key (never a value).
+    /// </summary>
+    private void RefuseDeniedTenantValueKeys(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        const int shownViolationCount = 10;
+        var violationText = string.Join("; ", violations.Take(shownViolationCount));
+        if (violations.Count > shownViolationCount)
+        {
+            violationText += $"; and {violations.Count - shownViolationCount} more";
+        }
+
+        _logger.LogError(
+            "Workload value keys: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') receives cluster secrets and was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadValuesRefusedException(
+            $"Workload value keys refused the deploy of '{workload.WorkloadName}': {violationText}. A workload that " +
+            "receives cluster secrets may set only " +
+            string.Join(", ", WorkloadTenantValueKeys.AllowedKeys) +
+            " in its own values.");
     }
 
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

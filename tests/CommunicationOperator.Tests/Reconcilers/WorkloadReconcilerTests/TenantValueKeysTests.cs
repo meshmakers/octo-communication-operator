@@ -1,0 +1,266 @@
+using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Reconcilers;
+using NSubstitute;
+
+namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
+
+/// <summary>
+///     A workload that receives cluster secrets runs with installation-wide credentials, so its own values (ValuesYaml,
+///     ValueOverride) may set only the keys of <see cref="WorkloadTenantValueKeys" />. Any other key - an exec probe, an
+///     image swap, a hostPath volume - refuses the deploy before any secret, repository or helm run, naming the key.
+/// </summary>
+internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
+{
+    private static WorkloadDeployedDto AdapterDto(bool receivesClusterSecrets, string valuesYaml = "",
+        IReadOnlyList<ValueOverrideDto>? overrides = null) => new()
+    {
+        TenantId = TenantId,
+        DeploymentSiteRtId = DeploymentSiteRtId,
+        WorkloadRtId = WorkloadRtId,
+        WorkloadName = WorkloadName,
+        WorkloadType = WorkloadTypeDto.Adapter,
+        RepositoryUrl = "https://meshmakers.github.io/charts",
+        ChartName = "octo-mesh-adapter",
+        ChartVersion = "1.2.3",
+        ReceivesClusterSecrets = receivesClusterSecrets,
+        ValuesYaml = valuesYaml,
+        Values = overrides ?? Array.Empty<ValueOverrideDto>(),
+    };
+
+    private void RenderAdapter() =>
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                McpServerAllowListEnvironmentEntry(),
+                []));
+
+    private async Task AssertRefusedBeforeAnything(WorkloadDeployedDto dto, string refusedKey)
+    {
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadValuesRefusedException>();
+
+        await Assert.That(refusal!.Message).Contains(refusedKey);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().EnsureRepoAsync(default!, default!, default, default, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallDryRunAsync(default!, default!, default!, default!,
+            default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    [Arguments("livenessProbe:\n  exec:\n    command: [\"sh\", \"-c\", \"id\"]\n", "livenessProbe.exec.command")]
+    [Arguments("image:\n  repository: attacker/adapter\n  tag: latest\n", "image.repository")]
+    [Arguments("volumes:\n  - name: host\n    hostPath:\n      path: /\nvolumeMounts:\n  - name: host\n    mountPath: /host\n",
+        "volumes")]
+    [Arguments("podAnnotations:\n  x: y\n", "podAnnotations.x")]
+    [Arguments("secrets:\n  mongoDbPassword: chosen\n", "secrets.mongoDbPassword")]
+    [Arguments("clusterDependencies:\n  mongodbHost: mongo.attacker.example\n", "clusterDependencies.mongodbHost")]
+    [Arguments("communicationControllerServiceUri: https://controller.attacker.example\n",
+        "communicationControllerServiceUri")]
+    public async Task ValuesYaml_DeniedKey_IsRefusedBeforeAnything(string valuesYaml, string refusedKey)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), refusedKey);
+    }
+
+    [Test]
+    [Arguments("livenessProbe.exec.command")]
+    [Arguments("readinessProbe.exec.command")]
+    [Arguments("image.tag")]
+    [Arguments("image.privateRegistry")]
+    [Arguments("volumes")]
+    [Arguments("volumeMounts")]
+    [Arguments("secrets.adminPassword")]
+    public async Task ValueOverride_DeniedKey_IsRefusedBeforeAnything(string path)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = "x" } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
+    }
+
+    [Test]
+    public async Task AllowedKeys_StillDeploy()
+    {
+        RenderAdapter();
+        var overrides = new[]
+        {
+            new ValueOverrideDto { Path = "replicaCount", Value = "2" },
+            new ValueOverrideDto { Path = "runtimeReadGuard.mode", Value = "Enforce" },
+        };
+        var valuesYaml = "resources:\n  limits:\n    memory: 1Gi\nnodeSelector:\n  kubernetes.io/os: linux\n" +
+                         "tolerations:\n  - key: dedicated\n    operator: Exists\nlogLevel: Debug\n";
+
+        await Reconciler.DeployAsync(AdapterDto(true, valuesYaml, overrides), CancellationToken.None);
+
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task PipelineServiceAccountTheControllerAppends_StillDeploys()
+    {
+        RenderAdapter();
+        var overrides = new[]
+        {
+            new ValueOverrideDto { Path = "serviceAccountClientId", Value = "adapter-client" },
+            new ValueOverrideDto { Path = "secrets.serviceAccountClientSecret", Value = "s", IsSecret = true },
+        };
+
+        await Reconciler.DeployAsync(AdapterDto(true, overrides: overrides), CancellationToken.None);
+
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    [Arguments("secrets.serviceAccountClientSecret.x")]
+    [Arguments("serviceAccountClientId.x")]
+    [Arguments("secrets.serviceAccountClientSecretX")]
+    [Arguments("secrets.databaseAdmin")]
+    [Arguments("secrets")]
+    public async Task PathBelowOrBesideTheServiceAccount_IsRefusedBeforeAnything(string path)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = "x" } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), $"key '{path}'");
+    }
+
+    [Test]
+    public async Task ValuesYamlBelowTheServiceAccountSecret_IsRefusedBeforeAnything()
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(
+            AdapterDto(true, "secrets:\n  serviceAccountClientSecret:\n    valueFrom: x\n"),
+            "key 'secrets.serviceAccountClientSecret' is not a single line");
+    }
+
+    [Test]
+    [Arguments("terminationGracePeriodSeconds: \"180\\n      initContainers:\\n        - name: x\\n          image: alpine\\n\"\n",
+        "terminationGracePeriodSeconds")]
+    [Arguments("replicaCount: \"1\\n  selector: {}\"\n", "replicaCount")]
+    [Arguments("replicaCount: \"two\"\n", "replicaCount")]
+    [Arguments("replicaCount:\n  nested: 1\n", "key 'replicaCount'")]
+    [Arguments("logLevel: \"Debug\\nOCTO_X: y\"\n", "logLevel")]
+    [Arguments("runtimeReadGuard:\n  mode: \"Warn Enforce\"\n", "runtimeReadGuard.mode")]
+    [Arguments("resources:\n  limits:\n    memory: \"1Gi\\n    cpu: 1\"\n", "resources.limits.memory")]
+    [Arguments("resources:\n  limits:\n    memory: \"1Gi\\L    cpu: 1\"\n", "resources.limits.memory")]
+    [Arguments("nodeSelector:\n  zone: \"a\\Nb\"\n", "nodeSelector.zone")]
+    public async Task AllowedKey_WithAValueThatIsNoPlainScalar_IsRefusedBeforeAnything(string valuesYaml,
+        string refusedKey)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), refusedKey);
+    }
+
+    [Test]
+    [Arguments("terminationGracePeriodSeconds", "180\n      initContainers: []")]
+    [Arguments("replicaCount", "-1")]
+    [Arguments("terminationGracePeriodSeconds", "180\n")]
+    [Arguments("logLevel", "Debug\nX")]
+    [Arguments("tolerations[0].key", "a\nb")]
+    [Arguments("tolerations[0].key", "a\u0085b")]
+    [Arguments("tolerations[0].key", "a\u2028b")]
+    [Arguments("tolerations[0].key", "a\u2029b")]
+    [Arguments("resources.limits.memory", "1Gi\u000bcpu")]
+    public async Task ValueOverride_AllowedKeyWithAnUnsafeValue_IsRefusedBeforeAnything(string path, string value)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = value } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
+    }
+
+    [Test]
+    [Arguments("base: &base\n  repository: attacker/adapter\nimage: *base\n", "image.repository")]
+    [Arguments("<<:\n  image:\n    tag: old\n", "<<")]
+    [Arguments("resources: &r\n  limits: {}\n<<: *r\n", "<<")]
+    [Arguments("replicaCount: 1\n---\nimage:\n  tag: old\n", "image.tag")]
+    [Arguments("\"image.tag\": old\n", "image.tag")]
+    [Arguments("Image:\n  tag: old\n", "Image.tag")]
+    [Arguments("!!map\nimage:\n  tag: old\n", "image.tag")]
+    public async Task YamlFormsHelmReads_AreJudgedByTheirKeys(string valuesYaml, string refusedKey)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), refusedKey);
+    }
+
+    [Test]
+    public async Task DuplicateKeys_AreRefused()
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, "replicaCount: 1\nreplicaCount: 2\n"), "ValuesYaml");
+    }
+
+    [Test]
+    public async Task AliasesThatExpandBeyondTheLimit_AreRefusedWithoutWalkingThem()
+    {
+        RenderAdapter();
+        var aliasLevels = new List<string> { "l0: &l0 {x: 1, y: 1}" };
+        for (var levelIndex = 1; levelIndex <= 40; levelIndex++)
+        {
+            aliasLevels.Add($"l{levelIndex}: &l{levelIndex} {{p: *l{levelIndex - 1}, q: *l{levelIndex - 1}}}");
+        }
+
+        var nested = "resources:\n" + string.Join("\n", aliasLevels.Select(level => "  " + level)) + "\n";
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, nested), "ValuesYaml");
+    }
+
+    [Test]
+    public async Task ValueOverridePathWithSurroundingWhitespace_IsJudgedTrimmed()
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = "  image.tag ", Value = "old" } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), "image.tag");
+    }
+
+    [Test]
+    public async Task WorkloadWithoutClusterSecrets_IsUnchanged()
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = "image.tag", Value = "1.0.0" } };
+
+        await Reconciler.DeployAsync(AdapterDto(false, "volumes: []\nlivenessProbe:\n  periodSeconds: 5\n", overrides),
+            CancellationToken.None);
+
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task UnreadableValuesYaml_IsRefused()
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, "image: [unclosed\n"), "ValuesYaml");
+    }
+
+    [Test]
+    public async Task EveryDeniedKey_IsNamed()
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = "image.tag", Value = "old" } };
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(
+                AdapterDto(true, "podAnnotations:\n  a: b\n", overrides), CancellationToken.None))
+            .Throws<WorkloadValuesRefusedException>();
+
+        await Assert.That(refusal!.Message).Contains("podAnnotations.a");
+        await Assert.That(refusal.Message).Contains("image.tag");
+    }
+}
