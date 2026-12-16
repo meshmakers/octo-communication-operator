@@ -138,10 +138,7 @@ public static class WorkloadSecretReferences
 
         foreach (var listItem in MappingItems(objectMapping, "items"))
         {
-            foreach (var nestedObject in KubernetesObjects(listItem))
-            {
-                yield return nestedObject;
-            }
+            yield return listItem;
         }
     }
 

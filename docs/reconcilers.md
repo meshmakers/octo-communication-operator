@@ -327,7 +327,7 @@ spec, whatever object carries it (a `List` item, a `ReplicationController`, a cu
 keys are matched by their text. A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
 the allow-list's limits) is refused, because the Kubernetes decoder reads such forms differently. A manifest Secret
 counts only as an `apiVersion: v1` Secret of the release namespace that is a document or an item of a `List` kind (a Secret-shaped
-mapping nested in another object, or under `items` of a kind that is no list, does not count). Secrets that only a hook renders do not count, and a
+mapping nested in another object, under `items` of a kind that is no list, or in a List nested in a List, does not count). Secrets that only a hook renders do not count, and a
 hook may render a Secret only under the release name or a name starting with the release name and `-` (a name prefix,
 not a release identity): helm deletes and recreates an existing
 object of a hook's name, so a hook Secret could replace a platform Secret. `WorkloadSecretReferences` lists every other reference, and the deploy is refused with

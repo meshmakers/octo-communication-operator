@@ -167,6 +167,21 @@ internal class WorkloadSecretReferencesTests
     }
 
     [Test]
+    public async Task ASecretInAListNestedInAList_DoesNotCountAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var nestedListDocument =
+            "\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: List\n    items:\n" +
+            "      - apiVersion: v1\n        kind: Secret\n        metadata:\n          name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, nestedListDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task AListItemSecret_CountsAsRendered()
     {
         var podSpecYaml =
