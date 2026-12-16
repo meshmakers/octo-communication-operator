@@ -323,6 +323,39 @@ operator is rolled out. Known case: the meshmakers-app accounting host (`Meshmak
 `rootTenantId`, `clientId`, `authorityUrl`, `apiUrl` and the service URLs); every changed deploy of it is refused until
 its seed changes. The running release keeps running.
 
+## Secret References of Every Workload
+
+AB#11199. Every workload shares its namespace (`DeploymentSiteNamespace`, default `octo`) with the platform's Secrets
+(octo-helm-core `<fullname>-backend` with the database, broker and signing-key passwords, `-signing-key`, `-ca`; the
+operator's `-broker`, `-cluster-secrets` and webhook Secrets) and with the operator Secret `{release}-octo-secrets` of
+every other release; all of these names are predictable. A workload without `ReceivesClusterSecrets`, whose values are
+not judged, could otherwise name one of them in its values and read the installation's credentials.
+
+**Invariant.** After the dry run, every pod spec of the release and of its hooks references only Secrets the release
+manifest renders itself and its own `{release}-octo-secrets`: through `env[].valueFrom.secretKeyRef`,
+`envFrom[].secretRef` (containers, init and ephemeral containers), a `secret` volume or a `projected` volume's `secret`
+source. Every mapping that holds `containers`, `initContainers`, `ephemeralContainers` or `volumes` is judged as a pod
+spec, whatever object carries it (a `List` item, a `ReplicationController`, a custom resource with those keys), and
+keys are matched by their text. A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
+the allow-list's limits) is refused, because the Kubernetes decoder reads such forms differently. A manifest Secret
+counts only as an `apiVersion: v1` Secret of the release namespace that is a document or an item of a `List` kind (a Secret-shaped
+mapping nested in another object, under `items` of a kind that is no list, or in a List nested in a List, does not count), and only without an `items`
+key of its own, whatever its value: apimachinery decodes an object with `items` as a list, so a Secret with
+`items: []` creates nothing. Secrets that only a hook renders do not count, and a
+hook may render a Secret only under exactly the release name: helm deletes and recreates an existing
+object of a hook's name, so a hook Secret could replace a platform Secret, and a name that only starts with the release
+name and `-` may belong to another release (a tenant id may start with this release name, `{tenant}-{rtId}`) or be
+this release's operator Secret `{release}-octo-secrets`. No deployed chart renders a hook Secret. `WorkloadSecretReferences` lists every other reference, and the deploy is refused with
+`WorkloadSecretReferenceException` before the Secret is written and before the install, in every allow-list mode.
+Image pull secrets give the pod nothing to read and are not judged. A chart that mounts a pre-existing Secret of the
+namespace is refused by design; the deployed charts (mesh, EDA, Loxone, finAPI, weclapp and dilos adapters,
+meshmakers-app, voest-app, energy-community-app) reference only Secrets they render. Tests:
+`WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
+
+Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
+emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
+`containers` list) is not judged as a pod spec.
+
 ## Workload Allow-List: the Operator's Second Gate
 
 AB#10274 piece C. The communication controller checks the values a tenant sets (pieces B and D, controller

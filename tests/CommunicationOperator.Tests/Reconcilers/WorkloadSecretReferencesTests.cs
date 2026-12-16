@@ -1,0 +1,249 @@
+using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Reconcilers;
+
+namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers;
+
+/// <summary>
+///     Every workload shares its namespace with the platform's Secrets and with the operator Secrets of the other
+///     releases, whose names are predictable. A pod may therefore reference only the Secrets its own release renders
+///     and its own operator Secret.
+/// </summary>
+internal class WorkloadSecretReferencesTests
+{
+    private const string ReleaseName = "t1-own";
+    private const string ReleaseNamespace = "octo";
+    private const string OwnOperatorSecret = "t1-own-octo-secrets";
+
+    private static HelmRenderedRelease Release(string podSpecYaml, string extraDocuments = "",
+        IReadOnlyList<HelmRenderedHook>? hooks = null) =>
+        new("1.0.0",
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n" +
+            podSpecYaml + extraDocuments, hooks ?? []);
+
+    [Test]
+    [Arguments("      containers:\n        - name: app\n          env:\n            - name: X\n              valueFrom:\n                secretKeyRef:\n                  name: t1-other-octo-secrets\n                  key: secrets.databaseAdmin\n")]
+    [Arguments("      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n")]
+    [Arguments("      initContainers:\n        - name: init\n          envFrom:\n            - secretRef:\n                name: octo-mesh-communication-operator-cluster-secrets\n      containers:\n        - name: app\n")]
+    [Arguments("      containers:\n        - name: app\n      volumes:\n        - name: v\n          secret:\n            secretName: octo-mesh-signing-key\n")]
+    [Arguments("      containers:\n        - name: app\n      volumes:\n        - name: v\n          projected:\n            sources:\n              - secret:\n                  name: octo-mesh-backend\n")]
+    public async Task ASecretOutsideTheRelease_IsRefused(string podSpecYaml)
+    {
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task OwnOperatorSecretAndSecretsTheReleaseRenders_AreAllowed()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: app-secrets\n" +
+            "          env:\n            - name: X\n              valueFrom:\n                secretKeyRef:\n" +
+            $"                  name: {OwnOperatorSecret}\n                  key: secrets.rabbitmq\n" +
+            "      imagePullSecrets:\n        - name: registry\n";
+        var ownSecretDocument = "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secrets\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, ownSecretDocument), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    [Test]
+    public async Task AHookPodNamingAnotherSecret_IsRefused()
+    {
+        var hook = new HelmRenderedHook("templates/job.yaml",
+            "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: hook\nspec:\n  template:\n    spec:\n" +
+            "      containers:\n        - name: hook\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n",
+            ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: x\n    spec:\n      template:\n        spec:\n          containers:\n            - name: x\n              envFrom:\n                - secretRef:\n                    name: t1-other-octo-secrets\n")]
+    [Arguments("apiVersion: v1\nkind: ReplicationController\nmetadata:\n  name: x\nspec:\n  template:\n    spec:\n      containers:\n        - name: x\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n")]
+    [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: x\nspec:\n  pod:\n    volumes:\n      - name: v\n        secret:\n          secretName: octo-mesh-backend\n")]
+    public async Task APodSpecInAnyObjectOrListItem_IsJudged(string manifest)
+    {
+        var violations = WorkloadSecretReferences.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
+            ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("          env:\n            - name: X\n              valueFrom:\n                <<:\n                  secretKeyRef:\n                    name: octo-mesh-backend\n                    key: databaseAdmin\n")]
+    [Arguments("          env:\n            - name: X\n              valueFrom:\n                !!str secretKeyRef:\n                  name: octo-mesh-backend\n                  key: databaseAdmin\n")]
+    [Arguments("          \"envFrom\":\n            - \"secretRef\":\n                \"name\": octo-mesh-backend\n")]
+    public async Task MergeKeysTagsAndQuotedKeys_DoNotHideAReference(string containerYaml)
+    {
+        var podSpecYaml = "      containers:\n        - name: app\n" + containerYaml;
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsGreaterThanOrEqualTo(1);
+    }
+
+    [Test]
+    public async Task ASecretOnlyAHookRenders_DoesNotCountAsRendered()
+    {
+        var hook = new HelmRenderedHook("templates/hook.yaml",
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n---\n" +
+            "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: hook\nspec:\n  template:\n    spec:\n" +
+            "      containers:\n        - name: hook\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n",
+            ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("  namespace: kube-system\n", "v1")]
+    [Arguments("", "example.io/v1")]
+    public async Task ASecretOutsideTheReleaseNamespaceOrApi_DoesNotCountAsRendered(string namespaceLine,
+        string apiVersion)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var foreignSecretDocument =
+            $"\n---\napiVersion: {apiVersion}\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n{namespaceLine}";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, foreignSecretDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AHookSecretWithAForeignName_IsRefused_AndOneWithTheReleaseNameIsNot()
+    {
+        var foreignHook = new HelmRenderedHook("templates/a.yaml",
+            "apiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n", ["pre-install"]);
+        var ownHook = new HelmRenderedHook("templates/b.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {ReleaseName}\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [foreignHook, ownHook]), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ASecretMappingNestedInAnotherObject_DoesNotCountAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var decoyDocument =
+            "\n---\napiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: decoy\nspec:\n  payload:\n" +
+            "    apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("v1", "ConfigMap")]
+    [Arguments("example.io/v1", "Runner")]
+    public async Task ItemsOfAnObjectThatIsNoList_DoNotCountAsRendered(string apiVersion, string kind)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var decoyDocument =
+            $"\n---\napiVersion: {apiVersion}\nkind: {kind}\nmetadata:\n  name: decoy\nitems:\n" +
+            "  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\nitems: []\n")]
+    [Arguments("\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\nitems: ~\n")]
+    [Arguments("\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\nitems:\n  - a: b\n")]
+    [Arguments("\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n" +
+               "      name: octo-mesh-backend\n    items: []\n")]
+    public async Task ASecretThatCarriesItems_DoesNotCountAsRendered(string secretDocument)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, secretDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ASecretInAListNestedInAList_DoesNotCountAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var nestedListDocument =
+            "\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: List\n    items:\n" +
+            "      - apiVersion: v1\n        kind: Secret\n        metadata:\n          name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, nestedListDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AListItemSecret_CountsAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: app-secrets\n";
+        var listDocument =
+            "\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: app-secrets\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, listDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    [Test]
+    public async Task AHookSecretNamedLikeALongerReleaseName_IsRefused()
+    {
+        var hook = new HelmRenderedHook("templates/a.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {ReleaseName}x-octo-secrets\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("t1-own-hook")]
+    [Arguments("t1-own-0123456789abcdef01234567-octo-secrets")]
+    [Arguments("t1-own-octo-secrets")]
+    public async Task AHookSecretNamedOnlyWithTheReleaseNameAsPrefix_IsRefused(string hookSecretName)
+    {
+        var hook = new HelmRenderedHook("templates/a.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {hookSecretName}\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task NoRenderedRelease_IsRefused()
+    {
+        var violations = WorkloadSecretReferences.Violations(null, ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+}
