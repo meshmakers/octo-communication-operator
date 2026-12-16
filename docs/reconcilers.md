@@ -156,13 +156,20 @@ the `WorkloadReconciler` over the `helm` CLI.
   `AgentHostSecretReferences` reads the rendered release (manifest and every hook, every object at any depth) and
   `WorkloadReconciler` refuses the deploy (`AgentHostSecretReferenceException`, reported as the workload's Error
   status) when one of these references names another Secret: `secretKeyRef.name` (`env[].valueFrom`), `secretRef.name`
-  (`envFrom[]`), `secret.secretName` (a `secret` volume) and `secret.name` (a `projected` volume source). Allowed are
+  (`envFrom[]`), `secret.secretName` (a `secret` volume) and `secret.name` (a `projected` volume source). In each of
+  these forms (`secretKeyRef`, `secretRef`, `secret`) every `name` and every `secretName` present is checked and must
+  be allowed, whichever of them the kubelet reads, so an allowed `secretName` cannot carry a foreign `name` past the
+  check (a key that holds no plain value counts as a reference without a name). Allowed are
   `{release}-octo-secrets` and the Secrets the chart renders itself in this release (`kind: Secret` in the manifest
   or a hook) whose name is the release name or starts with `{release}-`. A reference without a name, a manifest
   that is no YAML and a missing rendered release are refused too. Always enforced, for agent hosts only; the
   message names objects and Secret names, never a value. Not covered: `imagePullSecrets` (the kubelet reads them,
-  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`. Tests: `AgentHostSecretReferencesTests`,
-  `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
+  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`; also not covered are RBAC objects the
+  chart renders (a `Role`/`ClusterRole` and its `RoleBinding` that grant access to `secrets`) and service-account-token
+  Secrets (`type: kubernetes.io/service-account-token`) the chart renders: this reference check does not read them, so
+  that the agent host chart renders none of them is a chart requirement (AB#11119). Tests:
+  `AgentHostSecretReferencesTests` (`AbuseCase_ForeignSecretBesideAnAllowedOneInTheSameReference_IsAViolation`, both
+  keys in each form), `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
   `AbuseCase_ReferenceInAHook_IsRefused`, `AbuseCase_NoRenderedRelease_IsRefused`,
   `Deploy_ReferencesToTheChartsOwnReleaseScopedSecret_AreAllowed`).
 
@@ -170,15 +177,18 @@ the `WorkloadReconciler` over the `helm` CLI.
   declaration and the deploy gate: `DeployAsync` refuses any `WorkloadType` not in it before any helm run (a value
   appended after this build as well as a defined one left out of the list), and the operator declares exactly that
   list to the controller with `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller
-  that pre-dates the method answers with a `HubException`, which is logged). The controller sends a kind only to an
+  that pre-dates the method answers with SignalR's missing-method `HubException`, which is logged). The controller sends a kind only to an
   operator that declared it. A site registration replays the site's queued workloads, so no site registers on a
   connection before its declaration: the connect callback declares before its replay; a registration from a
   `DeploymentSite` CR reconcile (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`) waits until the current
   connection declared (after `DeclarationWaitTimeout`, 30 s, or when the reconcile's token or the host's shutdown
   cancels the wait, it is deferred to the replay or the retry loop); and the registration retry loop skips its tick
   while the current connection has not declared. The gate opens only after `RegisterOperatorAsync` and the
-  declaration both succeeded, or the declaration was answered with a `HubException` (an older controller without
-  the method: no failure, the registrations go on). When either call throws anything else, the gate stays pending:
+  declaration both succeeded, or the declaration was answered with SignalR's missing-method error (a `HubException`
+  whose message carries `HubException: Method does not exist.` or starts with `Unknown hub method '`,
+  `OperatorHubService.IsMissingHubMethod`: an older controller without the method, no failure, the registrations go
+  on). Any other `HubException` - a current controller's handler that fails server-side, transiently or not, answers
+  with one too - is a failed declaration. When either call throws anything else, the gate stays pending:
   no site registers on that connection until the next run of the connect callback (which reuses the pending gate)
   declared. On a reconnect the
   callback replaces the previous connection's completed gate with a pending one before it resets the registration
@@ -187,7 +197,8 @@ the `WorkloadReconciler` over the `helm` CLI.
   was already unregistered) through; the controller still sends a kind only to an operator that declared it, so the
   deploy gate holds. Tests: `ExecuteAsyncTests`
   (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters`,
-  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`),
+  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`
+  including `…AServerSideHubExceptionOfTheDeclarationDefersTheRegistration`, `IsMissingHubMethod_*`),
   `ReconnectDeclarationGateTests` (retry tick and CR registration during a reconnect's declaration, canceled
   reconcile, host shutdown, failed declaration or operator registration),
   `AgentHostWorkloadDeployTests` (`Deploy_UnknownWorkloadType_InstallsNothing`,

@@ -10,11 +10,12 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     written or helm installs anything, every Secret reference in the rendered release (manifest and hooks, every
 ///     object, at any depth) must name one of the release's own Secrets:
 ///     <list type="bullet">
-///         <item><c>valueFrom.secretKeyRef.name</c> (env of any container);</item>
-///         <item><c>envFrom[].secretRef.name</c> (and any other <c>secretRef.name</c>);</item>
-///         <item><c>volumes[].secret.secretName</c>;</item>
-///         <item><c>volumes[].projected.sources[].secret.name</c>.</item>
+///         <item><c>valueFrom.secretKeyRef</c> (env of any container);</item>
+///         <item><c>envFrom[].secretRef</c> (and any other <c>secretRef</c>);</item>
+///         <item><c>volumes[].secret</c>;</item>
+///         <item><c>volumes[].projected.sources[].secret</c>.</item>
 ///     </list>
+///     In each of them every <c>name</c> and <c>secretName</c> present must be allowed, whichever key the kubelet reads.
 ///     Allowed are the operator-owned <c>{release}-octo-secrets</c> and the Secrets the chart renders itself in this
 ///     release whose name is the release name or starts with <c>{release}-</c>. A reference without a name, a release
 ///     that cannot be read as YAML and a missing rendered release are refused too. Messages carry object kinds, object
@@ -82,16 +83,26 @@ public static class AgentHostSecretReferences
                     switch (key)
                     {
                         case "secretKeyRef" when value is YamlMappingNode keyRef:
-                            yield return ("valueFrom.secretKeyRef", Scalar(keyRef, "name"));
+                            foreach (var reference in Names(keyRef, "valueFrom.secretKeyRef"))
+                            {
+                                yield return reference;
+                            }
+
                             break;
                         case "secretRef" when value is YamlMappingNode secretRef:
-                            yield return ("secretRef", Scalar(secretRef, "name"));
+                            foreach (var reference in Names(secretRef, "secretRef"))
+                            {
+                                yield return reference;
+                            }
+
                             break;
                         case "secret" when value is YamlMappingNode secret:
-                            // A volume names it secretName, a projected volume source name.
-                            yield return Child(secret, "secretName") != null
-                                ? ("volume secret.secretName", Scalar(secret, "secretName"))
-                                : ("projected secret", Scalar(secret, "name"));
+                            // A volume names it secretName, a projected volume source name; both are checked.
+                            foreach (var reference in Names(secret, "secret"))
+                            {
+                                yield return reference;
+                            }
+
                             break;
                     }
 
@@ -114,6 +125,32 @@ public static class AgentHostSecretReferences
                 break;
         }
     }
+
+    /// <summary>
+    ///     Every <c>name</c> and <c>secretName</c> of one Secret reference, each checked on its own: the kubelet reads the
+    ///     key its form defines, and a second key beside it must not slip another release's Secret past the check (a
+    ///     projected source with an allowed <c>secretName</c> and a foreign <c>name</c>). A key that holds no plain scalar
+    ///     counts as a reference without a name; neither key at all is one reference without a name.
+    /// </summary>
+    private static IEnumerable<(string Form, string? Secret)> Names(YamlMappingNode reference, string form)
+    {
+        var found = false;
+        foreach (var key in NameKeys)
+        {
+            if (Child(reference, key) != null)
+            {
+                found = true;
+                yield return ($"{form}.{key}", Scalar(reference, key));
+            }
+        }
+
+        if (!found)
+        {
+            yield return ($"{form}.name", null);
+        }
+    }
+
+    private static readonly string[] NameKeys = ["name", "secretName"];
 
     private static void Read(string manifest, string source, List<(string, YamlMappingNode)> objects,
         List<string> violations)

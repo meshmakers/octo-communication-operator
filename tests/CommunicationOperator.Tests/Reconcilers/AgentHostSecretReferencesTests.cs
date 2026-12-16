@@ -92,6 +92,77 @@ public class AgentHostSecretReferencesTests
         await Assert.That(violations).IsEmpty();
     }
 
+    /// <summary>One reference of each form that carries both keys; the indent is the reference mapping's.</summary>
+    private static string WithBothKeys(string form, string name, string secretName)
+    {
+        string[] Keys(string indent) => [$"{indent}name: {name}", $"{indent}secretName: {secretName}"];
+        return form switch
+        {
+            "secretKeyRef" => Deployment(new[]
+            {
+                "containers:", "  - name: host", "    env:", "      - name: X", "        valueFrom:",
+                "          secretKeyRef:", "            key: k",
+            }.Concat(Keys("            ")).ToArray()),
+            "secretRef" => Deployment(new[] { "containers:", "  - name: host", "    envFrom:", "      - secretRef:" }
+                .Concat(Keys("          ")).ToArray()),
+            "secret volume" => Deployment(new[] { "containers:", "  - name: host", "volumes:", "  - name: v", "    secret:" }
+                .Concat(Keys("      ")).ToArray()),
+            _ => Deployment(new[]
+            {
+                "containers:", "  - name: host", "volumes:", "  - name: v", "    projected:", "      sources:",
+                "        - secret:",
+            }.Concat(Keys("            ")).ToArray()),
+        };
+    }
+
+    public static IEnumerable<Func<(string Form, bool ForeignInName)>> FormsWithBothKeys()
+    {
+        foreach (var form in new[] { "secretKeyRef", "secretRef", "secret volume", "projected secret" })
+        {
+            yield return () => (form, true);
+            yield return () => (form, false);
+        }
+    }
+
+    [Test]
+    [MethodDataSource(nameof(FormsWithBothKeys))]
+    public async Task AbuseCase_ForeignSecretBesideAnAllowedOneInTheSameReference_IsAViolation(
+        (string Form, bool ForeignInName) c)
+    {
+        // Kassandra 16b96d19 (major): {secret: {secretName: <own>, name: <foreign>}} passed because only secretName was
+        // read, while the kubelet mounts name for a projected source. Every key present must be allowed, in each form.
+        var manifest = c.ForeignInName
+            ? WithBothKeys(c.Form, Foreign, OperatorSecret)
+            : WithBothKeys(c.Form, OperatorSecret, Foreign);
+
+        var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains(Foreign);
+        await Assert.That(violations[0]).Contains(c.ForeignInName ? ".name" : ".secretName");
+    }
+
+    [Test]
+    [MethodDataSource(nameof(FormsWithBothKeys))]
+    public async Task BothKeysNamingAllowedSecrets_AreAllowed((string Form, bool ForeignInName) c)
+    {
+        var manifest = WithBothKeys(c.Form, OperatorSecret, OperatorSecret);
+
+        await Assert.That(AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret)).IsEmpty();
+    }
+
+    [Test]
+    public async Task ANameThatIsNoPlainValue_IsAViolation()
+    {
+        var manifest = Deployment("containers:", "  - name: host", "volumes:", "  - name: v", "    secret:",
+            $"      secretName: {OperatorSecret}", "      name: [a, b]");
+
+        var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains("names no Secret");
+    }
+
     [Test]
     public async Task SecretTheChartRendersUnderTheReleaseName_IsAllowed()
     {

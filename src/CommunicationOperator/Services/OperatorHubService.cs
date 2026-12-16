@@ -997,9 +997,12 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     private bool IsWorkloadTypeDeclarationCompleted => _workloadTypesDeclared.Task.IsCompleted;
 
     /// <summary>
-    /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. A controller that pre-dates the method
-    /// answers with a <see cref="HubException"/>: logged, and the registration goes on (such a controller sends no
-    /// agent host either). Any other failure propagates like a failed <c>RegisterOperatorAsync</c>.
+    /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. Only a controller that pre-dates the
+    /// method counts as declared: SignalR answers its missing hub method with a <see cref="HubException"/> whose message
+    /// carries <c>Method does not exist.</c> or <c>Unknown hub method</c> (<see cref="IsMissingHubMethod"/>); that is
+    /// logged and the registration goes on (such a controller sends no agent host either). Every other
+    /// <see cref="HubException"/> - a server-side failure of a current controller's handler arrives as one too - and
+    /// every other failure propagates like a failed <c>RegisterOperatorAsync</c>, so the declaration gate stays pending.
     /// </summary>
     internal async Task DeclareSupportedWorkloadTypesAsync(IOperatorHubClient client)
     {
@@ -1009,11 +1012,24 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             _logger.LogInformation("Declared supported workload types to the controller: {WorkloadTypes}",
                 string.Join(", ", SupportedWorkloadTypes));
         }
-        catch (HubException ex)
+        catch (HubException ex) when (IsMissingHubMethod(ex))
         {
             _logger.LogWarning(ex,
                 "Controller does not accept DeclareSupportedWorkloadTypesAsync; it treats this operator as supporting adapters, applications and adapter pools only. Upgrade the controller to deploy agent hosts.");
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="exception"/> is SignalR's answer to a hub method the server does not have: the
+    /// binding failure <c>Failed to invoke '…' due to an error on the server. HubException: Method does not exist.</c>
+    /// or the dispatcher's <c>Unknown hub method '…'</c> (AB#11118). Any other server-side error is a real failure.
+    /// </summary>
+    internal static bool IsMissingHubMethod(HubException exception)
+    {
+        var message = exception.Message;
+        return message.Contains("HubException: Method does not exist.", StringComparison.Ordinal) ||
+               message.Equals("Method does not exist.", StringComparison.Ordinal) ||
+               message.StartsWith("Unknown hub method '", StringComparison.Ordinal);
     }
 
     /// <summary>Hub handler: queues the undeploy behind the earlier commands of the release (AB#10423).</summary>

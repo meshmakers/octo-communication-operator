@@ -373,6 +373,59 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         await hosted.StopAsync(CancellationToken.None);
     }
 
+    [Test]
+    public async Task RegisterDeploymentSite_FromTheCrPath_AServerSideHubExceptionOfTheDeclarationDefersTheRegistration()
+    {
+        // A current controller whose DeclareSupportedWorkloadTypesAsync handler fails (a transient server-side error)
+        // answers with a HubException too. That is no missing method: the gate stays pending and nothing registers on
+        // the undeclared connection (Kassandra 16b96d19, minor).
+        OperatorOptions.AutoManageDeploymentSites = false;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string tenantId = "tenant-a";
+        const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
+        var setup = SetupClient();
+        setup.Client.IsAlive.Returns(true);
+        var declareAttempted = new TaskCompletionSource();
+        setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
+            .Returns(_ =>
+            {
+                declareAttempted.TrySetResult();
+                return Task.FromException(new HubException(
+                    "An unexpected error occurred invoking 'DeclareSupportedWorkloadTypesAsync' on the server."));
+            });
+        Service.DeclarationWaitTimeout = TimeSpan.FromMilliseconds(100);
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+        await declareAttempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var registered = await Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(registered).IsFalse();
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    [Arguments("Failed to invoke 'DeclareSupportedWorkloadTypesAsync' due to an error on the server. HubException: Method does not exist.")]
+    [Arguments("Method does not exist.")]
+    [Arguments("Unknown hub method 'DeclareSupportedWorkloadTypesAsync'")]
+    public async Task IsMissingHubMethod_SignalRsMissingMethodAnswers_AreRecognised(string message)
+    {
+        await Assert.That(OperatorHubService.IsMissingHubMethod(new HubException(message))).IsTrue();
+    }
+
+    [Test]
+    [Arguments("An unexpected error occurred invoking 'DeclareSupportedWorkloadTypesAsync' on the server.")]
+    [Arguments("An unexpected error occurred invoking 'DeclareSupportedWorkloadTypesAsync' on the server. InvalidOperationException: CK cache is still loading.")]
+    [Arguments("Failed to invoke 'DeclareSupportedWorkloadTypesAsync' due to an error on the server. HubException: Operator is not registered.")]
+    [Arguments("")]
+    public async Task IsMissingHubMethod_OtherServerSideErrors_AreNot(string message)
+    {
+        await Assert.That(OperatorHubService.IsMissingHubMethod(new HubException(message))).IsFalse();
+    }
+
     private ClientSetup SetupClient()
     {
         var client = Substitute.For<IOperatorHubClient>();
