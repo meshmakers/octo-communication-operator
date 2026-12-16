@@ -1,46 +1,49 @@
+using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
-using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
 /// <summary>
 ///     The value keys a workload that receives cluster secrets may set itself, through its <c>ValuesYaml</c> or a
-///     ValueOverride. Such a pod holds installation-wide credentials, so its own values may only size and place it and
-///     raise its modes, plus the pipeline service account the controller appends; image, probes, volumes, annotations,
-///     other secrets, cluster dependencies and service URIs come from the chart and the operator's cluster context alone. A key outside the list refuses the deploy before any secret,
-///     repository or helm run - it is never dropped silently. Workloads without cluster secrets are not judged.
+///     ValueOverride, and the values they may carry. Such a pod holds installation-wide credentials, so its own values
+///     may only size and place it and raise its modes, plus the pipeline service account the controller appends; image,
+///     probes, volumes, annotations, other secrets, cluster dependencies and service URIs come from the chart and the
+///     operator's cluster context alone. Charts render some of these values unquoted, so a scalar key takes only a
+///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
+///     secret, repository or helm run. Workloads without cluster secrets are not judged.
 /// </summary>
 public static class WorkloadTenantValueKeys
 {
-    /// <summary>Keys a workload may set, each with everything below it.</summary>
-    public static readonly IReadOnlyList<string> AllowedKeys =
-    [
-        "replicaCount",
-        "terminationGracePeriodSeconds",
-        "logLevel",
-        "logLevelRoot",
-        "resources",
-        "autoscaling",
-        "nodeSelector",
-        "tolerations",
-        "affinity",
-        "runtimeReadGuard.mode",
-        "dataPermissions.defaultWriteMode",
-        "dataPermissions.typeRolesMode"
-    ];
+    private const int MaximumDepth = 32;
+    private const int MaximumNodes = 10_000;
+    private const int MaximumValueLength = 256;
 
-    /// <summary>
-    ///     Keys allowed as exactly this path and nothing below it: the pipeline service account the controller appends
-    ///     to an adapter's overrides, which the adapter entity may also pin.
-    /// </summary>
-    public static readonly IReadOnlyList<string> AllowedExactKeys =
-    [
-        "serviceAccountClientId",
-        "secrets.serviceAccountClientSecret"
-    ];
+    private static readonly Regex PlainNumber = new("^[0-9]{1,9}$", RegexOptions.CultureInvariant);
+    private static readonly Regex PlainWord = new("^[A-Za-z][A-Za-z0-9_.-]{0,63}$", RegexOptions.CultureInvariant);
+    private static readonly Regex ClientIdentifier = new("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$", RegexOptions.CultureInvariant);
 
-    /// <summary>The keys of <paramref name="workload" /> outside <see cref="AllowedKeys" />; empty when none.</summary>
+    /// <summary>Keys that take one scalar and nothing below them, with the form of that scalar.</summary>
+    private static readonly IReadOnlyDictionary<string, Regex?> ScalarKeys = new Dictionary<string, Regex?>(StringComparer.Ordinal)
+    {
+        ["replicaCount"] = PlainNumber,
+        ["terminationGracePeriodSeconds"] = PlainNumber,
+        ["logLevel"] = PlainWord,
+        ["logLevelRoot"] = PlainWord,
+        ["runtimeReadGuard.mode"] = PlainWord,
+        ["dataPermissions.defaultWriteMode"] = PlainWord,
+        ["dataPermissions.typeRolesMode"] = PlainWord,
+        ["serviceAccountClientId"] = ClientIdentifier,
+        ["secrets.serviceAccountClientSecret"] = null
+    };
+
+    /// <summary>Keys a workload may set with everything below them; every value below is a single line.</summary>
+    public static readonly IReadOnlyList<string> AllowedMapKeys = ["resources", "autoscaling", "nodeSelector", "tolerations", "affinity"];
+
+    /// <summary>Every key a workload may set: <see cref="AllowedMapKeys" /> and the scalar keys.</summary>
+    public static IReadOnlyList<string> AllowedKeys => [.. AllowedMapKeys, .. ScalarKeys.Keys];
+
+    /// <summary>Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.</summary>
     public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload)
     {
         if (!workload.ReceivesClusterSecrets)
@@ -49,42 +52,92 @@ public static class WorkloadTenantValueKeys
         }
 
         var violations = new List<string>();
-        foreach (var keyPath in ValuesYamlKeyPaths(workload.ValuesYaml, violations))
+        foreach (var (keyPath, valueNode) in ValuesYamlLeaves(workload.ValuesYaml, violations))
         {
-            AddIfDenied(violations, keyPath, "ValuesYaml");
+            JudgeLeaf(violations, "ValuesYaml", keyPath, valueNode);
         }
 
         foreach (var valueOverride in workload.Values ?? [])
         {
-            if (!string.IsNullOrWhiteSpace(valueOverride.Path))
+            if (string.IsNullOrWhiteSpace(valueOverride.Path))
             {
-                AddIfDenied(violations, valueOverride.Path.Trim(), "ValueOverride");
+                continue;
             }
+
+            var keyPath = valueOverride.Path.Trim();
+            var valueNode = valueOverride.IsSecret ? null : new YamlScalarNode(valueOverride.Value);
+            JudgeLeaf(violations, "ValueOverride", keyPath, valueNode);
         }
 
         return violations;
     }
 
-    /// <summary>True when <paramref name="keyPath" /> is an allowed key or lies below one.</summary>
-    public static bool IsAllowed(string keyPath) =>
-        AllowedExactKeys.Contains(keyPath, StringComparer.Ordinal) ||
-        AllowedKeys.Any(allowedKey => keyPath == allowedKey ||
-                                      keyPath.StartsWith(allowedKey + ".", StringComparison.Ordinal) ||
-                                      keyPath.StartsWith(allowedKey + "[", StringComparison.Ordinal));
-
-    private static void AddIfDenied(List<string> violations, string keyPath, string source)
+    private static void JudgeLeaf(List<string> violations, string source, string keyPath, YamlNode? valueNode)
     {
-        if (!IsAllowed(keyPath))
+        if (ScalarKeys.TryGetValue(keyPath, out var scalarForm))
+        {
+            if (!IsPlainScalar(valueNode, scalarForm))
+            {
+                violations.Add($"{source} value of key '{keyPath}' is not {FormDescription(scalarForm)}");
+            }
+
+            return;
+        }
+
+        var isBelowMapKey = AllowedMapKeys.Any(mapKey => keyPath == mapKey ||
+                                                         keyPath.StartsWith(mapKey + ".", StringComparison.Ordinal) ||
+                                                         keyPath.StartsWith(mapKey + "[", StringComparison.Ordinal));
+        if (!isBelowMapKey)
         {
             violations.Add($"{source} key '{keyPath}'");
         }
+        else if (!IsSingleLineTree(valueNode))
+        {
+            violations.Add($"{source} value of key '{keyPath}' is not a single line");
+        }
     }
 
-    private static IEnumerable<string> ValuesYamlKeyPaths(string? valuesYaml, List<string> violations)
+    private static string FormDescription(Regex? scalarForm)
     {
+        if (scalarForm == PlainNumber)
+        {
+            return "a plain number";
+        }
+
+        if (scalarForm == PlainWord)
+        {
+            return "a plain word";
+        }
+
+        return scalarForm == ClientIdentifier ? "a client id" : "a single line";
+    }
+
+    private static bool IsPlainScalar(YamlNode? valueNode, Regex? scalarForm) => valueNode switch
+    {
+        null => true,
+        YamlScalarNode { Value: null or "" } => true,
+        YamlScalarNode scalar => scalarForm?.IsMatch(scalar.Value!) ?? IsSingleLine(scalar.Value!),
+        _ => false
+    };
+
+    private static bool IsSingleLineTree(YamlNode? valueNode) => valueNode switch
+    {
+        null => true,
+        YamlScalarNode scalar => IsSingleLine(scalar.Value ?? string.Empty),
+        YamlSequenceNode sequence => sequence.Children.All(IsSingleLineTree),
+        YamlMappingNode mapping => mapping.Children.All(entry => IsSingleLineTree(entry.Key) && IsSingleLineTree(entry.Value)),
+        _ => false
+    };
+
+    private static bool IsSingleLine(string value) =>
+        value.Length <= MaximumValueLength && value.IndexOfAny(['\n', '\r']) < 0;
+
+    private static List<(string KeyPath, YamlNode ValueNode)> ValuesYamlLeaves(string? valuesYaml, List<string> violations)
+    {
+        var leaves = new List<(string, YamlNode)>();
         if (string.IsNullOrWhiteSpace(valuesYaml))
         {
-            return [];
+            return leaves;
         }
 
         var stream = new YamlStream();
@@ -92,19 +145,25 @@ public static class WorkloadTenantValueKeys
         {
             stream.Load(new StringReader(valuesYaml));
         }
-        catch (YamlException)
+        catch (Exception)
         {
             violations.Add("ValuesYaml cannot be read as YAML");
-            return [];
+            return leaves;
         }
 
-        var keyPaths = new List<string>();
         foreach (var document in stream.Documents)
         {
+            var visitedNodeCount = 0;
+            if (!IsWithinLimits(document.RootNode, 0, ref visitedNodeCount))
+            {
+                violations.Add($"ValuesYaml is deeper than {MaximumDepth} levels or larger than {MaximumNodes} nodes");
+                return leaves;
+            }
+
             switch (document.RootNode)
             {
                 case YamlMappingNode rootMapping:
-                    CollectKeyPaths(rootMapping, string.Empty, keyPaths);
+                    CollectLeaves(rootMapping, string.Empty, leaves);
                     break;
                 case YamlScalarNode { Value: null or "" or "~" or "null" }:
                     break;
@@ -114,26 +173,62 @@ public static class WorkloadTenantValueKeys
             }
         }
 
-        return keyPaths;
+        return leaves;
     }
 
-    private static void CollectKeyPaths(YamlMappingNode mapping, string parentPath, List<string> keyPaths)
+    private static bool IsWithinLimits(YamlNode node, int depth, ref int visitedNodeCount)
+    {
+        if (++visitedNodeCount > MaximumNodes || depth > MaximumDepth)
+        {
+            return false;
+        }
+
+        switch (node)
+        {
+            case YamlMappingNode mapping:
+                foreach (var (keyNode, valueNode) in mapping.Children)
+                {
+                    if (!IsWithinLimits(keyNode, depth + 1, ref visitedNodeCount) ||
+                        !IsWithinLimits(valueNode, depth + 1, ref visitedNodeCount))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case YamlSequenceNode sequence:
+                foreach (var child in sequence.Children)
+                {
+                    if (!IsWithinLimits(child, depth + 1, ref visitedNodeCount))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private static void CollectLeaves(YamlMappingNode mapping, string parentPath, List<(string, YamlNode)> leaves)
     {
         foreach (var (keyNode, valueNode) in mapping.Children)
         {
             var key = keyNode is YamlScalarNode scalarKey ? scalarKey.Value ?? string.Empty : keyNode.ToString();
             var keyPath = parentPath.Length == 0 ? key : $"{parentPath}.{key}";
-            if (valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
+            var isScalarKey = ScalarKeys.ContainsKey(keyPath);
+            if (!isScalarKey && valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
             {
-                CollectKeyPaths(childMapping, keyPath, keyPaths);
+                CollectLeaves(childMapping, keyPath, leaves);
             }
             else
             {
-                keyPaths.Add(keyPath);
+                leaves.Add((keyPath, valueNode));
             }
         }
     }
 }
 
-/// <summary>A workload that receives cluster secrets sets a value key outside <see cref="WorkloadTenantValueKeys" />.</summary>
+/// <summary>A workload that receives cluster secrets sets a value key or value outside <see cref="WorkloadTenantValueKeys" />.</summary>
 public sealed class WorkloadValuesRefusedException(string message) : Exception(message);

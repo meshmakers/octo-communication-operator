@@ -142,7 +142,84 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
 
         await AssertRefusedBeforeAnything(
             AdapterDto(true, "secrets:\n  serviceAccountClientSecret:\n    valueFrom: x\n"),
-            "secrets.serviceAccountClientSecret.valueFrom");
+            "key 'secrets.serviceAccountClientSecret' is not a single line");
+    }
+
+    [Test]
+    [Arguments("terminationGracePeriodSeconds: \"180\\n      initContainers:\\n        - name: x\\n          image: alpine\\n\"\n",
+        "terminationGracePeriodSeconds")]
+    [Arguments("replicaCount: \"1\\n  selector: {}\"\n", "replicaCount")]
+    [Arguments("replicaCount: \"two\"\n", "replicaCount")]
+    [Arguments("replicaCount:\n  nested: 1\n", "key 'replicaCount'")]
+    [Arguments("logLevel: \"Debug\\nOCTO_X: y\"\n", "logLevel")]
+    [Arguments("runtimeReadGuard:\n  mode: \"Warn Enforce\"\n", "runtimeReadGuard.mode")]
+    [Arguments("resources:\n  limits:\n    memory: \"1Gi\\n    cpu: 1\"\n", "resources.limits.memory")]
+    public async Task AllowedKey_WithAValueThatIsNoPlainScalar_IsRefusedBeforeAnything(string valuesYaml,
+        string refusedKey)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), refusedKey);
+    }
+
+    [Test]
+    [Arguments("terminationGracePeriodSeconds", "180\n      initContainers: []")]
+    [Arguments("replicaCount", "-1")]
+    [Arguments("logLevel", "Debug\nX")]
+    [Arguments("tolerations[0].key", "a\nb")]
+    public async Task ValueOverride_AllowedKeyWithAnUnsafeValue_IsRefusedBeforeAnything(string path, string value)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = value } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
+    }
+
+    [Test]
+    [Arguments("base: &base\n  repository: attacker/adapter\nimage: *base\n", "image.repository")]
+    [Arguments("<<:\n  image:\n    tag: old\n", "<<")]
+    [Arguments("resources: &r\n  limits: {}\n<<: *r\n", "<<")]
+    [Arguments("replicaCount: 1\n---\nimage:\n  tag: old\n", "image.tag")]
+    [Arguments("\"image.tag\": old\n", "image.tag")]
+    [Arguments("Image:\n  tag: old\n", "Image.tag")]
+    [Arguments("!!map\nimage:\n  tag: old\n", "image.tag")]
+    public async Task YamlFormsHelmReads_AreJudgedByTheirKeys(string valuesYaml, string refusedKey)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), refusedKey);
+    }
+
+    [Test]
+    public async Task DuplicateKeys_AreRefused()
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, "replicaCount: 1\nreplicaCount: 2\n"), "ValuesYaml");
+    }
+
+    [Test]
+    public async Task AliasesThatExpandBeyondTheLimit_AreRefusedWithoutWalkingThem()
+    {
+        RenderAdapter();
+        var aliasLevels = new List<string> { "l0: &l0 {x: 1, y: 1}" };
+        for (var levelIndex = 1; levelIndex <= 40; levelIndex++)
+        {
+            aliasLevels.Add($"l{levelIndex}: &l{levelIndex} {{p: *l{levelIndex - 1}, q: *l{levelIndex - 1}}}");
+        }
+
+        var nested = "resources:\n" + string.Join("\n", aliasLevels.Select(level => "  " + level)) + "\n";
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, nested), "ValuesYaml");
+    }
+
+    [Test]
+    public async Task ValueOverridePathWithSurroundingWhitespace_IsJudgedTrimmed()
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = "  image.tag ", Value = "old" } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), "image.tag");
     }
 
     [Test]

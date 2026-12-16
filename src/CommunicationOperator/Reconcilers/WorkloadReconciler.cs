@@ -515,6 +515,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         WorkloadContextValuesBuilder.ClusterMcpServerAllowList(_options),
                         WorkloadContextValuesBuilder.McpServerAllowListRule(workload.ChartName)), workload, release);
 
+                // Every workload shares its namespace with the platform's Secrets and the other releases' operator
+                // Secrets, so a pod may reference only what its own release renders and its own operator Secret.
+                RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, secretName), workload, release);
+
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
                 // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
@@ -698,8 +702,31 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadValuesRefusedException(
             $"Workload value keys refused the deploy of '{workload.WorkloadName}': {violationText}. A workload that " +
             "receives cluster secrets may set only " +
-            string.Join(", ", WorkloadTenantValueKeys.AllowedKeys.Concat(WorkloadTenantValueKeys.AllowedExactKeys)) +
+            string.Join(", ", WorkloadTenantValueKeys.AllowedKeys) +
             " in its own values.");
+    }
+
+    private void RefuseForeignSecretReferences(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        const int shownViolationCount = 10;
+        var violationText = string.Join("; ", violations.Take(shownViolationCount));
+        if (violations.Count > shownViolationCount)
+        {
+            violationText += $"; and {violations.Count - shownViolationCount} more";
+        }
+
+        _logger.LogError(
+            "Workload Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadSecretReferenceException(
+            $"Workload Secret references refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may " +
+            "reference only the Secrets its release renders and its own operator Secret.");
     }
 
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

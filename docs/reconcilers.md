@@ -279,31 +279,53 @@ points it at another service would run the tenant's own code next to those crede
 sets itself may only size and place it and raise its modes.
 
 **Invariant.** For a workload with `ReceivesClusterSecrets`, every key path of its `ValuesYaml` (each leaf, and each
-empty map or list) and every ValueOverride path is `WorkloadTenantValueKeys.AllowedKeys` or lies below one of them:
+empty map or list) and every ValueOverride path is one of `WorkloadTenantValueKeys.AllowedKeys`, with a value of the
+form that key takes:
 
-`replicaCount`, `terminationGracePeriodSeconds`, `logLevel`, `logLevelRoot`, `resources`, `autoscaling`,
-`nodeSelector`, `tolerations`, `affinity`, `runtimeReadGuard.mode`, `dataPermissions.defaultWriteMode`,
-`dataPermissions.typeRolesMode`.
+- **Scalar keys, nothing below them:** `replicaCount` and `terminationGracePeriodSeconds` take a plain number (digits
+  only); `logLevel`, `logLevelRoot`, `runtimeReadGuard.mode`, `dataPermissions.defaultWriteMode` and
+  `dataPermissions.typeRolesMode` a plain word; `serviceAccountClientId` a client id; `secrets.serviceAccountClientSecret`
+  a single line (a secret-flagged ValueOverride is not read). Charts render some of them unquoted at pod-spec level
+  (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
+- **Map keys, with everything below them:** `resources`, `autoscaling`, `nodeSelector`, `tolerations`, `affinity`;
+  every key and value below them is a single line of at most 256 characters.
 
-Two more paths are allowed exactly, with nothing below them (`WorkloadTenantValueKeys.AllowedExactKeys`):
-`serviceAccountClientId` and `secrets.serviceAccountClientSecret`. The controller appends them to an adapter with a
-linked pipeline service account, and the adapter entity may pin them itself, so the operator cannot tell the two
-apart. Residual: whoever may write the adapter's values can pin which client of its own tenant the adapter
+`serviceAccountClientId` and `secrets.serviceAccountClientSecret` are there because the controller appends them to an
+adapter with a linked pipeline service account, and the adapter entity may pin them itself, so the operator cannot tell
+the two apart. Residual: whoever may write the adapter's values can pin which client of its own tenant the adapter
 authenticates as - no code execution and no cluster credential; it is bounded by the service-account role ceiling
 (AB#11194). Every other `secrets.*` key stays refused.
 
 Everything else (image, probes, volumes, annotations, `secrets`, `clusterDependencies`, service URIs,
 `networkPolicy`, `llmGatewayUrl`, which is a token destination) comes from the chart and the operator's cluster context
-alone. A key outside the list refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key
-and becomes the workload's deploy status; a `ValuesYaml` that is no YAML, or no mapping, is refused too. The check runs
-right after the repository check and before `AppendClusterSecrets`, so a refused deploy writes no Secret, adds no
-helm repository and starts no helm run. It applies in every mode of the workload allow-list (it has no Audit mode), and
-the operator's own `--set` values and context layer are not judged. Workloads without `ReceivesClusterSecrets` are
-not judged. The key names never carry values into logs or messages.
+alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key (never a
+value) and becomes the workload's deploy status. A `ValuesYaml` that is no YAML (duplicate keys included), no mapping,
+deeper than 32 levels or larger than 10,000 nodes after its aliases are followed is refused too; the limit is checked
+before anything walks the aliases, so an alias bomb cannot exhaust the shared operator. Merge keys (`<<`), aliases,
+tags, quoted dotted keys and further documents are judged by the keys they produce. The check runs right after the
+repository check and before `AppendClusterSecrets`, so a refused deploy writes no Secret, adds no helm repository and
+starts no helm run. It applies in every mode of the workload allow-list (it has no Audit mode), and the operator's own
+`--set` values and context layer are not judged. Workloads without `ReceivesClusterSecrets` are not judged by it.
 
 A reconciliation that finds its desired state already deployed (AB#6471) returns before the check: a release
 installed before this rule with a refused key keeps running until its next deploy or changed reconciliation, which
 is then refused. Tests: `WorkloadReconcilerTests/TenantValueKeysTests.cs`.
+
+## Secret References of Every Workload
+
+AB#11199. Every workload shares its namespace (`DeploymentSiteNamespace`, default `octo`) with the platform's Secrets
+(octo-helm-core `<fullname>-backend` with the database, broker and signing-key passwords, `-signing-key`, `-ca`; the
+operator's `-broker`, `-cluster-secrets` and webhook Secrets) and with the operator Secret `{release}-octo-secrets` of
+every other release; all of these names are predictable. A workload without `ReceivesClusterSecrets`, whose values are
+not judged, could otherwise name one of them in its values and read the installation's credentials.
+
+**Invariant.** After the dry run, every pod spec of the release and of its hooks (containers, init and ephemeral
+containers, volumes) references only Secrets the release renders itself and its own `{release}-octo-secrets`: through
+`env[].valueFrom.secretKeyRef`, `envFrom[].secretRef`, a `secret` volume or a `projected` volume's `secret` source.
+`WorkloadSecretReferences` lists every other reference, and the deploy is refused with
+`WorkloadSecretReferenceException` before the Secret is written and before the install, in every allow-list mode.
+Image pull secrets give the pod nothing to read and are not judged. A chart that mounts a pre-existing Secret of the
+namespace is refused by design. Tests: `WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
 
 ## Workload Allow-List: the Operator's Second Gate
 
