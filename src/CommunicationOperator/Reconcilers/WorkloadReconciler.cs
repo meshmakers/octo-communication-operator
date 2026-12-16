@@ -923,7 +923,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// Decides which chart version this deploy runs with (AB#4955).
     ///
     /// A pinned <c>ChartVersion</c> is always honoured, and so is an empty one on a deploy a human
-    /// triggered — there "newest in the repository" is the request. The one case that needs a
+    /// triggered — there "newest in the repository" is the request. The case that needs a
     /// different answer is an unpinned workload on a <see cref="WorkloadDeployedDto.IsReconciliation"/>
     /// dispatch: that is the controller restoring what was supposed to be running (AB#4894), so it
     /// must land on the version already installed rather than on whatever happens to be newest at
@@ -933,6 +933,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// Falls back to the workload's own (empty) version whenever there is nothing to read — a
     /// reconcile for a release that was never installed is a first install and legitimately resolves
     /// to newest.
+    ///
+    /// One exception is decided after the dry run: an unpinned mesh adapter whose installed chart does not render
+    /// the cluster's MCP server allow-list is rendered again on the newest chart (see DeployAsync).
     /// </summary>
     private async Task<string> ResolveChartVersionAsync(WorkloadDeployedDto workload, string release, string ns,
         CancellationToken cancellationToken)

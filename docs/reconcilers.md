@@ -172,9 +172,10 @@ is the only reason it was noticed.
 | true | pinned | the pin (helm is not even asked) |
 | true | empty | the version of the **installed release**, read back via `GetInstalledChartVersionAsync` |
 | true | empty, nothing installed | newest — a reconcile for a release that was never installed is a first install |
+| true | empty, `octo-mesh-adapter` whose installed chart fails the MCP server allow-list proof | newest, judged again on a second dry run (AB#11165; see `configuration.md`, `McpServerAllowList`) |
 
 The resolved version feeds both the `--dry-run=server` pre-flight and the real
-install, so the pre-flight validates the chart that actually gets applied. The
+install (after the MCP exception above, the version of the second dry run), so the pre-flight validates the chart that actually gets applied. The
 lookup is best effort: a helm failure is logged and the deploy proceeds with the
 workload's own (empty) version, because recovering the stranded workload matters
 more than pinning it.

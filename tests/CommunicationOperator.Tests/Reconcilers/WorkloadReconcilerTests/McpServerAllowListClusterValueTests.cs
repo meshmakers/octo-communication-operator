@@ -247,9 +247,30 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
 
         await Reconciler.DeployAsync(dto, CancellationToken.None);
 
+        await Helm.DidNotReceiveWithAnyArgs().GetInstalledChartVersionAsync(default!, default!, default!, default);
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), NewestChart,
             Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
             Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public async Task Reconciliation_NewestChartFailsTheProofToo_IsRefusedAfterTwoDryRuns()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(InstalledOldChart, AdapterRelease(InstalledOldChart, null));
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, null));
+        var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = true };
+
+        await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Helm.Received(2).UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<CancellationToken>());
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
     }
 
     [Test]
