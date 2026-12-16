@@ -117,8 +117,20 @@ internal class AdapterPoolKindE2ETests
         // lives and therefore the only namespace in which the owner reference is valid. The tests
         // that pass one in are exercising the opposite topology deliberately.
         var options = new OperatorOptions { DeploymentSiteNamespace = Namespace, PlatformNamespace = platformNamespace };
+        var substitutedHelm = Substitute.For<IHelmRunner>();
+        // The dry run renders what an octo-mesh-adapter chart renders from the operator's --set: the cluster's (empty)
+        // MCP server allow-list. Without it the operator refuses the release before anything reaches the cluster.
+        substitutedHelm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease(null,
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                $"          env:\n            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n" +
+                "              value: \"\"\n",
+                []));
         var reconciler = new WorkloadReconciler(
-            Substitute.For<IHelmRunner>(),
+            substitutedHelm,
             gateway,
             Substitute.For<IWorkloadDiagnosticsCollector>(),
             new ServiceCollection().AddSingleton(Substitute.For<IOperatorHubInvoker>()).BuildServiceProvider(),
