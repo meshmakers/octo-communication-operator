@@ -135,6 +135,47 @@ internal class WorkloadSecretReferencesTests
     }
 
     [Test]
+    public async Task ASecretMappingNestedInAnotherObject_DoesNotCountAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var decoyDocument =
+            "\n---\napiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: decoy\nspec:\n  payload:\n" +
+            "    apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AListItemSecret_CountsAsRendered()
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: app-secrets\n";
+        var listDocument =
+            "\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: app-secrets\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, listDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    [Test]
+    public async Task AHookSecretNamedLikeALongerReleaseName_IsRefused()
+    {
+        var hook = new HelmRenderedHook("templates/a.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {ReleaseName}x-octo-secrets\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task NoRenderedRelease_IsRefused()
     {
         var violations = WorkloadSecretReferences.Violations(null, ReleaseName, ReleaseNamespace);

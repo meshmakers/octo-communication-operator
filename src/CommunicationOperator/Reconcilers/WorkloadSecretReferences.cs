@@ -44,7 +44,7 @@ public static class WorkloadSecretReferences
         foreach (var hookRoot in hookRoots)
         {
             foreach (var hookSecretName in RenderedSecretNames(hookRoot).Where(name =>
-                         !name.StartsWith(releaseName, StringComparison.Ordinal)))
+                         name != releaseName && !name.StartsWith(releaseName + "-", StringComparison.Ordinal)))
             {
                 violations.Add($"a hook renders Secret '{hookSecretName}', whose name is not its release's own");
             }
@@ -99,7 +99,7 @@ public static class WorkloadSecretReferences
 
     private static void CollectRenderedSecretNames(YamlNode node, string releaseNamespace, HashSet<string> secretNames)
     {
-        foreach (var mapping in SecretObjects(node))
+        foreach (var mapping in KubernetesObjects(node).Where(IsNamedSecret))
         {
             var metadata = (YamlMappingNode)Child(mapping, "metadata")!;
             var secretNamespace = Scalar(metadata, "namespace");
@@ -114,10 +114,29 @@ public static class WorkloadSecretReferences
     private static IEnumerable<string> RenderedSecretNames(YamlNode node) =>
         SecretObjects(node).Select(mapping => Scalar((YamlMappingNode)Child(mapping, "metadata")!, "name")!);
 
-    private static IEnumerable<YamlMappingNode> SecretObjects(YamlNode node) =>
-        Mappings(node).Where(mapping => Scalar(mapping, "kind") == "Secret" &&
-                                        Child(mapping, "metadata") is YamlMappingNode metadata &&
-                                        Scalar(metadata, "name") is { Length: > 0 });
+    private static IEnumerable<YamlMappingNode> SecretObjects(YamlNode node) => Mappings(node).Where(IsNamedSecret);
+
+    private static bool IsNamedSecret(YamlMappingNode mapping) =>
+        Scalar(mapping, "kind") == "Secret" &&
+        Child(mapping, "metadata") is YamlMappingNode metadata &&
+        Scalar(metadata, "name") is { Length: > 0 };
+
+    private static IEnumerable<YamlMappingNode> KubernetesObjects(YamlNode documentRoot)
+    {
+        if (documentRoot is not YamlMappingNode objectMapping)
+        {
+            yield break;
+        }
+
+        yield return objectMapping;
+        foreach (var listItem in MappingItems(objectMapping, "items"))
+        {
+            foreach (var nestedObject in KubernetesObjects(listItem))
+            {
+                yield return nestedObject;
+            }
+        }
+    }
 
     private static IEnumerable<YamlMappingNode> PodSpecs(YamlNode root) =>
         Mappings(root).Where(mapping =>
