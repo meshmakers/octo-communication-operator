@@ -19,9 +19,9 @@ public static class WorkloadTenantValueKeys
     private const int MaximumNodes = 10_000;
     private const int MaximumValueLength = 256;
 
-    private static readonly Regex PlainNumber = new("^[0-9]{1,9}$", RegexOptions.CultureInvariant);
-    private static readonly Regex PlainWord = new("^[A-Za-z][A-Za-z0-9_.-]{0,63}$", RegexOptions.CultureInvariant);
-    private static readonly Regex ClientIdentifier = new("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$", RegexOptions.CultureInvariant);
+    private static readonly Regex PlainNumber = new(@"^[0-9]{1,9}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex PlainWord = new(@"^[A-Za-z][A-Za-z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ClientIdentifier = new(@"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Keys that take one scalar and nothing below them, with the form of that scalar.</summary>
     private static readonly IReadOnlyDictionary<string, Regex?> ScalarKeys = new Dictionary<string, Regex?>(StringComparer.Ordinal)

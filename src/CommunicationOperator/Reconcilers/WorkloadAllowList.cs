@@ -404,6 +404,13 @@ public static class WorkloadAllowList
     /// an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by the Kubernetes YAML decoder but not
     /// by YAMLDotNet, so it could hide a key from this check.
     /// </summary>
+    /// <summary>True when <paramref name="node" /> is a plain tree the Kubernetes decoder reads as it is read here.</summary>
+    internal static bool IsPlainDocument(YamlNode node)
+    {
+        var count = 0;
+        return IsPlainTree(node, 0, ref count);
+    }
+
     private static bool IsPlainTree(YamlNode node, int depth, ref int count)
     {
         if (++count > MaxNodes || depth > MaxDepth ||

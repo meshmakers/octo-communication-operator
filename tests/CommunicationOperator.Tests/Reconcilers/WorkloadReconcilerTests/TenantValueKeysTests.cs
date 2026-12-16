@@ -165,6 +165,7 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
     [Test]
     [Arguments("terminationGracePeriodSeconds", "180\n      initContainers: []")]
     [Arguments("replicaCount", "-1")]
+    [Arguments("terminationGracePeriodSeconds", "180\n")]
     [Arguments("logLevel", "Debug\nX")]
     [Arguments("tolerations[0].key", "a\nb")]
     public async Task ValueOverride_AllowedKeyWithAnUnsafeValue_IsRefusedBeforeAnything(string path, string value)
