@@ -352,13 +352,17 @@ namespace is refused by design; the deployed charts (mesh, EDA, Loxone, finAPI, 
 meshmakers-app, voest-app, energy-community-app) reference only Secrets they render. Tests:
 `WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
 
-**Operator Secrets stay with their workload.** The release manifest may not render a Secret whose name ends with
+**Operator Secrets stay with their workload.** Neither the release manifest nor a hook may render a Secret whose name ends with
 `-octo-secrets` other than its own `{release}-octo-secrets`: such a name is another release's operator Secret, and helm
 would take it over. The operator itself writes, replaces and deletes `{release}-octo-secrets` only when the Secret it
 finds there carries `octo-mesh.meshmakers.io/managed-by=communication-operator` and this workload's
 `octo-mesh.meshmakers.io/workload-rt-id`; a Secret of that name without both labels refuses the deploy with
 `WorkloadSecretReferenceException` and is left in place on undeploy (with a warning). Tests:
 `WorkloadReconcilerTests/DeployAsyncTests.cs`, `WorkloadReconcilerTests/UndeployAsyncTests.cs`.
+
+The hook rule holds for a release name that was cut too: the release name is `{tenant}-{rtId}` cleaned up to a DNS name and cut to 53 characters, so a tenant id longer than 28 characters can produce a release name equal to another release's operator Secret (`{otherTenant}-{otherRtId}-octo-secrets` is exactly 53 characters for a 15-character tenant id). Such a hook Secret ends with `-octo-secrets` and is refused (`WorkloadSecretReferencesTests`, cut release name).
+
+Known limitation: two workloads can still get the same release name, through the cut or through the clean-up (`x_y` and `x-y` both become `x-y`; a seeded workload has the same rtId in every tenant). A refusal by tenant id length or by `_` could stop live tenants, so it is not made here; the follow-up is a collision check against the existing releases, which needs its own decision.
 
 A reconciliation that finds its desired state already deployed (AB#6471) returns before this check too: a release
 installed before this rule that references a foreign Secret keeps running until its next deploy or changed

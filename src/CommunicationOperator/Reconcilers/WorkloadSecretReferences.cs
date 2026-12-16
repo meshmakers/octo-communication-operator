@@ -14,7 +14,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     it, and a document that is no plain tree (merge keys, tags, a key text twice) is refused. Secrets a hook renders
 ///     do not count, and a hook may render a Secret only under exactly its release name: helm replaces an existing
 ///     object of a hook's name, and a longer name may be another release's (a tenant id may start with this release
-///     name) or this release's operator Secret. A manifest Secret counts only as a v1 Secret of the release namespace, and the manifest may not render a Secret named like another release's operator Secret (<c>*-octo-secrets</c>). Image pull secrets give the pod nothing to
+///     name) or this release's operator Secret. A manifest Secret counts only as a v1 Secret of the release namespace, and neither the manifest nor a hook may render a Secret named like another release's operator Secret (<c>*-octo-secrets</c>), also when the release name itself was cut to such a name. Image pull secrets give the pod nothing to
 ///     read and are not judged.
 /// </summary>
 public static class WorkloadSecretReferences
@@ -55,9 +55,19 @@ public static class WorkloadSecretReferences
 
         foreach (var hookRoot in hookRoots)
         {
-            foreach (var hookSecretName in RenderedSecretNames(hookRoot).Where(name => name != releaseName))
+            foreach (var hookSecretName in RenderedSecretNames(hookRoot))
             {
-                violations.Add($"a hook renders Secret '{hookSecretName}', whose name is not its release's own");
+                var isNamedLikeForeignOperatorSecret =
+                    hookSecretName.EndsWith(operatorSecretSuffix, StringComparison.Ordinal) &&
+                    hookSecretName != ownOperatorSecretName;
+                if (isNamedLikeForeignOperatorSecret)
+                {
+                    violations.Add($"a hook renders Secret '{hookSecretName}', named like another release's operator Secret");
+                }
+                else if (hookSecretName != releaseName)
+                {
+                    violations.Add($"a hook renders Secret '{hookSecretName}', whose name is not its release's own");
+                }
             }
         }
 

@@ -240,6 +240,27 @@ internal class WorkloadSecretReferencesTests
     }
 
     [Test]
+    public async Task AHookSecretUnderACutReleaseNameThatIsAnotherOperatorSecret_IsRefused()
+    {
+        const string victimTenantId = "salzburg-energy";
+        const string victimWorkloadRtId = "65d5c447b420da3fb12381b1";
+        const string attackerWorkloadRtId = "65d5c447b420da3fb12381ff";
+        var victimOperatorSecretName =
+            WorkloadReconciler.SecretName(WorkloadReconciler.ReleaseName(victimTenantId, victimWorkloadRtId));
+        var attackerTenantId = victimOperatorSecretName + "-x";
+        var attackerReleaseName = WorkloadReconciler.ReleaseName(attackerTenantId, attackerWorkloadRtId);
+        var hook = new HelmRenderedHook("templates/a.yaml",
+            $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {attackerReleaseName}\n", ["pre-install"]);
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", hooks: [hook]), attackerReleaseName, ReleaseNamespace);
+
+        await Assert.That(attackerReleaseName).IsEqualTo(victimOperatorSecretName);
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains("operator Secret");
+    }
+
+    [Test]
     [Arguments("t1-other-octo-secrets")]
     [Arguments("octo-secrets-octo-secrets")]
     public async Task AManifestSecretNamedLikeAnotherOperatorSecret_IsRefused(string renderedSecretName)
