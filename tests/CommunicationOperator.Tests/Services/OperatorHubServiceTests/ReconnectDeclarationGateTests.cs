@@ -110,13 +110,70 @@ public class ReconnectDeclarationGateTests : OperatorHubServiceTestsBase
         await reconnect.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Reconnect_FailedDeclarationOrOperatorRegistration_RetryLoopRegistersNothingUntilTheNextCallbackDeclares(
+        bool registerOperatorFails)
+    {
+        // Kassandra full review 07287bd3 (major): a connect callback whose RegisterOperatorAsync or declaration throws
+        // leaves the gate pending. The retry loop must not register the reset site on that undeclared connection;
+        // the next callback run reuses the pending gate and registers the site once it declared.
+        var failNext = true;
+        var setup = await ConnectWithOneOwnedSiteAsync(onSecondConnect: () =>
+        {
+            if (!failNext)
+            {
+                return Task.CompletedTask;
+            }
+            failNext = false;
+            return Task.FromException(new InvalidOperationException("connection lost"));
+        }, failRegisterOperator: registerOperatorFails);
+
+        var failed = setup.StartBlockedReconnect();
+        await Assert.That(async () => await failed.WaitAsync(TimeSpan.FromSeconds(10)))
+            .Throws<InvalidOperationException>();
+        await Assert.That(setup.Site.IsRegistered).IsFalse();
+
+        // About 15 retry ticks (20 ms each) on the connection that did not declare.
+        await Task.Delay(300);
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+        await Assert.That(setup.Site.IsRegistered).IsFalse();
+
+        // The next callback run of the same connection declares; the site registers after it.
+        await setup.StartBlockedReconnect().WaitAsync(TimeSpan.FromSeconds(10));
+        await setup.Client.Received().RegisterDeploymentSiteAsync(TenantId, DeploymentSiteRtId);
+        await Assert.That(setup.Site.IsRegistered).IsTrue();
+        await StopAsync();
+    }
+
+    [Test]
+    public async Task Reconnect_FailedDeclaration_CrRegistrationIsDeferredNotSent()
+    {
+        var setup = await ConnectWithOneOwnedSiteAsync(
+            onSecondConnect: () => Task.FromException(new InvalidOperationException("connection lost")));
+        Service.DeclarationWaitTimeout = TimeSpan.FromMilliseconds(100);
+
+        var failed = setup.StartBlockedReconnect();
+        await Assert.That(async () => await failed.WaitAsync(TimeSpan.FromSeconds(10)))
+            .Throws<InvalidOperationException>();
+
+        var registered = await Service.RegisterDeploymentSiteAsync(CrTenantId, CrDeploymentSiteRtId)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(registered).IsFalse();
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(CrTenantId, CrDeploymentSiteRtId);
+        await StopAsync();
+    }
+
     private async Task StopAsync() => await ((IHostedService)Service).StopAsync(CancellationToken.None);
 
     /// <summary>
     /// Edge operator with one owned site, retry loop every 20 ms. The first connect declares at once and registers
     /// the site; the declaration of the second connect blocks until <see cref="Setup.ReleaseSecondDeclaration"/>.
     /// </summary>
-    private async Task<Setup> ConnectWithOneOwnedSiteAsync()
+    private async Task<Setup> ConnectWithOneOwnedSiteAsync(Func<Task>? onSecondConnect = null,
+        bool failRegisterOperator = false)
     {
         OperatorOptions.AutoManageDeploymentSites = false;
         OperatorOptions.CommunicationControllerUri = "https://controller";
@@ -132,7 +189,15 @@ public class ReconnectDeclarationGateTests : OperatorHubServiceTestsBase
         client.IsAlive.Returns(true);
         client.StartAsync(Arg.Any<Func<bool, Task>>(), Arg.Any<CancellationToken>())
             .Returns(async ci => await ci.Arg<Func<bool, Task>>()(false));
-        client.RegisterOperatorAsync(Arg.Any<bool?>()).Returns(Array.Empty<DeployedDeploymentSiteDto>());
+        var operatorRegistrations = 0;
+        client.RegisterOperatorAsync(Arg.Any<bool?>()).Returns(async _ =>
+        {
+            if (Interlocked.Increment(ref operatorRegistrations) > 1 && failRegisterOperator && onSecondConnect != null)
+            {
+                await onSecondConnect();
+            }
+            return (IEnumerable<DeployedDeploymentSiteDto>)Array.Empty<DeployedDeploymentSiteDto>();
+        });
 
         Func<bool, Task>? onReconnect = null;
         var connected = new TaskCompletionSource();
@@ -151,6 +216,14 @@ public class ReconnectDeclarationGateTests : OperatorHubServiceTestsBase
             {
                 if (Interlocked.Increment(ref declarations) == 1)
                 {
+                    return;
+                }
+                if (onSecondConnect != null)
+                {
+                    if (!failRegisterOperator)
+                    {
+                        await onSecondConnect();
+                    }
                     return;
                 }
                 secondDeclarationStarted.TrySetResult();

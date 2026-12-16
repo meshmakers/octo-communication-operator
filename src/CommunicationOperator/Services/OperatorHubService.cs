@@ -297,28 +297,24 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
             deploymentSiteService.ResetRegistrationState();
 
-            DeployedDeploymentSiteDto[] deployedDeploymentSites;
-            try
-            {
-                // Declare our mode to the controller so it can validate that we
-                // only register deployment sites whose Environment matches it (central op
-                // → Cloud, edge op → Edge). Without this declaration the
-                // controller treats us as legacy and skips enforcement.
-                deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
+            // Declare our mode to the controller so it can validate that we
+            // only register deployment sites whose Environment matches it (central op
+            // → Cloud, edge op → Edge). Without this declaration the
+            // controller treats us as legacy and skips enforcement.
+            var deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
 
-                // Before any deployment site registers (its registration replays queued workloads), on this
-                // callback's replay below and on the CR path held above: tell the controller which workload kinds
-                // this operator deploys with their own handling, so it never sends one this build would deploy as
-                // another kind.
-                await DeclareSupportedWorkloadTypesAsync(client);
-            }
-            finally
-            {
-                // Released also when the registration or the declaration failed: a held CR reconcile then goes on
-                // against the connection as before (and fails or is retried there), it never waits for a callback
-                // that will not come.
-                declaration.TrySetResult();
-            }
+            // Before any deployment site registers (its registration replays queued workloads), on this
+            // callback's replay below and on the CR path held above: tell the controller which workload kinds
+            // this operator deploys with their own handling, so it never sends one this build would deploy as
+            // another kind. An older controller without the method is no failure (see the method).
+            await DeclareSupportedWorkloadTypesAsync(client);
+
+            // Released only after both calls succeeded. When RegisterOperatorAsync or the declaration throws, the
+            // gate stays pending: the retry loop skips its ticks and a CR-path registration waits until the next
+            // callback run (which reuses this pending gate, above) declared, or is deferred after
+            // DeclarationWaitTimeout or when its reconcile or the host stops. No site registers on a connection that
+            // did not declare its workload kinds.
+            declaration.TrySetResult();
 
             if (_options.AutoManageDeploymentSites)
             {
@@ -561,8 +557,8 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
             if (!IsWorkloadTypeDeclarationCompleted)
             {
-                // AB#11118: the current connection has not declared its workload kinds yet (its connect callback is
-                // still running). A registration replays the site's queued workloads, so it must not reach the
+                // AB#11118: the current connection has not declared its workload kinds yet (its connect callback is still running, or
+                // its RegisterOperatorAsync or declaration failed). A registration replays the site's queued workloads, so it must not reach the
                 // controller before the declaration; the connect callback registers every owned site after it.
                 continue;
             }
@@ -997,7 +993,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         }
     }
 
-    /// <summary>True once the current connection declared its workload kinds (or the declaration failed).</summary>
+    /// <summary>True once the current connection declared its workload kinds (an older controller without the method counts as declared).</summary>
     private bool IsWorkloadTypeDeclarationCompleted => _workloadTypesDeclared.Task.IsCompleted;
 
     /// <summary>

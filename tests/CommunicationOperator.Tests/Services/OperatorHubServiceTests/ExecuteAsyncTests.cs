@@ -158,11 +158,27 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
     [Test]
     public async Task ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn()
     {
-        // A controller that pre-dates the method answers with a HubException; the operator must still register.
+        // A controller that pre-dates the method answers with a HubException. That is no failed declaration (such a
+        // controller sends no agent host): the gate opens and the operator still registers its owned sites, on the
+        // connect callback's replay and on the CR path.
         OperatorOptions.AutoManageDeploymentSites = true;
         OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string ownedTenantId = "tenant-owned";
+        const string ownedDeploymentSiteRtId = "65d5c447b420da3fb12381c3";
+        var owned = new DeploymentSite(
+            new K8DeploymentSite { TenantId = ownedTenantId, DeploymentSiteRtId = ownedDeploymentSiteRtId, Namespace = "octo" },
+            new V1DeploymentSiteEntity
+            {
+                Spec = new V1DeploymentSiteEntity.V1DeploymentSiteEntitySpec
+                {
+                    TenantId = ownedTenantId,
+                    DeploymentSiteRtId = ownedDeploymentSiteRtId,
+                },
+            });
+        DeploymentSiteService.GetDeploymentSites().Returns(new[] { owned });
 
         var setup = SetupClient();
+        setup.Client.IsAlive.Returns(true);
         setup.Client.RegisterOperatorAsync(Arg.Any<bool?>()).Returns(new[]
         {
             new DeployedDeploymentSiteDto { TenantId = "tenant-a", DeploymentSiteRtId = "65d5c447b420da3fb12381a1" },
@@ -175,6 +191,14 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         await setup.ConnectedAndReconnectEnabled.Task;
 
         await DeploymentSiteManager.Received(1).CreateDeploymentSiteAsync("tenant-a", "65d5c447b420da3fb12381a1");
+        await setup.Client.Received(1).RegisterDeploymentSiteAsync(ownedTenantId, ownedDeploymentSiteRtId);
+
+        // The CR path is not held either: the gate counts the rejected declaration as declared.
+        Service.DeclarationWaitTimeout = TimeSpan.FromMilliseconds(100);
+        var registered = await Service.RegisterDeploymentSiteAsync("tenant-cr", "65d5c447b420da3fb12381c4")
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(registered).IsTrue();
+        await setup.Client.Received(1).RegisterDeploymentSiteAsync("tenant-cr", "65d5c447b420da3fb12381c4");
 
         await hosted.StopAsync(CancellationToken.None);
     }
@@ -317,10 +341,11 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
     }
 
     [Test]
-    public async Task RegisterDeploymentSite_FromTheCrPath_AFailedDeclarationReleasesTheHold()
+    public async Task RegisterDeploymentSite_FromTheCrPath_AFailedDeclarationDefersTheRegistration()
     {
-        // A declaration that fails with something other than a HubException breaks the connect callback; the held
-        // CR-path registration must not wait for a declaration that will not come.
+        // A declaration that fails with something other than a HubException breaks the connect callback and leaves
+        // the gate pending: the held CR-path registration is deferred after DeclarationWaitTimeout and nothing reaches
+        // the controller on the undeclared connection (Kassandra full review 07287bd3, major).
         OperatorOptions.AutoManageDeploymentSites = false;
         OperatorOptions.CommunicationControllerUri = "https://controller";
         const string tenantId = "tenant-a";
@@ -334,6 +359,7 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
                 declareAttempted.TrySetResult();
                 return Task.FromException(new InvalidOperationException("connection lost"));
             });
+        Service.DeclarationWaitTimeout = TimeSpan.FromMilliseconds(100);
 
         var hosted = (IHostedService)Service;
         await hosted.StartAsync(CancellationToken.None);
@@ -342,7 +368,8 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         var registered = await Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId)
             .WaitAsync(TimeSpan.FromSeconds(10));
 
-        await Assert.That(registered).IsTrue();
+        await Assert.That(registered).IsFalse();
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
         await hosted.StopAsync(CancellationToken.None);
     }
 
