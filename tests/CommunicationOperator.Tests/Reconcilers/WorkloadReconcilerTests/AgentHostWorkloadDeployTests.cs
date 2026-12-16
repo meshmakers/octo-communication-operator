@@ -1,7 +1,9 @@
 using k8s.Models;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
+using Meshmakers.Octo.Communication.Operator.Tests.Common;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
@@ -130,5 +132,40 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
         await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
             default!, default, default);
         await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+    }
+
+    /// <summary>
+    ///     O1 (AB#11118): the gate follows the declared kinds, not the enum. A kind that is defined in
+    ///     <see cref="WorkloadTypeDto"/> but not declared by this operator is refused before any helm run.
+    /// </summary>
+    [Test]
+    public async Task Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing()
+    {
+        var reconciler = new WorkloadReconciler(Helm, Gateway, Diagnostics, ServiceProvider,
+            Microsoft.Extensions.Options.Options.Create(Options),
+            new StaticOptionsMonitor<WorkloadAllowListOptions>(AllowList),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkloadReconciler>.Instance)
+        {
+            DeclaredWorkloadTypes = [WorkloadTypeDto.Adapter, WorkloadTypeDto.Application, WorkloadTypeDto.AdapterPool]
+        };
+
+        await Assert.That(() => reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<InvalidOperationException>();
+
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallDryRunAsync(default!, default!, default!, default!,
+            default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task DeclarationAndDeployGate_UseOneList()
+    {
+        await Assert.That(ReferenceEquals(
+                Meshmakers.Octo.Communication.Operator.Services.OperatorHubService.SupportedWorkloadTypes,
+                WorkloadReconciler.SupportedWorkloadTypes)).IsTrue();
+        await Assert.That(ReferenceEquals(Reconciler.DeclaredWorkloadTypes, WorkloadReconciler.SupportedWorkloadTypes))
+            .IsTrue();
     }
 }

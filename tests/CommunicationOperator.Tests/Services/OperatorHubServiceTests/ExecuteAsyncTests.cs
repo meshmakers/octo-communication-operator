@@ -244,6 +244,102 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         await setup.Client.Received(1).StopAsync();
     }
 
+    [Test]
+    public async Task RegisterDeploymentSite_FromTheCrPath_WaitsForTheDeclarationOfTheConnection()
+    {
+        // O2 (AB#11118): a DeploymentSite CR reconcile registers its site through the invoker. The controller replays
+        // the site's queued workloads on that registration, so it must not reach the controller before this
+        // connection declared its workload kinds.
+        OperatorOptions.AutoManageDeploymentSites = false;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string tenantId = "tenant-a";
+        const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
+        var setup = SetupClient();
+        setup.Client.IsAlive.Returns(true);
+        var declareStarted = new TaskCompletionSource();
+        var releaseDeclaration = new TaskCompletionSource();
+        setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
+            .Returns(async _ =>
+            {
+                declareStarted.TrySetResult();
+                await releaseDeclaration.Task;
+            });
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+        await declareStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var registration = Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+        await Task.Delay(200);
+        await Assert.That(registration.IsCompleted).IsFalse();
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+
+        releaseDeclaration.SetResult();
+
+        await Assert.That(await registration.WaitAsync(TimeSpan.FromSeconds(10))).IsTrue();
+        await setup.Client.Received(1).RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+        await setup.ConnectedAndReconnectEnabled.Task;
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task RegisterDeploymentSite_FromTheCrPath_DeclarationNotDoneInTime_IsDeferredNotSent()
+    {
+        OperatorOptions.AutoManageDeploymentSites = false;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string tenantId = "tenant-a";
+        const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
+        var setup = SetupClient();
+        setup.Client.IsAlive.Returns(true);
+        var declareStarted = new TaskCompletionSource();
+        var releaseDeclaration = new TaskCompletionSource();
+        setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
+            .Returns(async _ =>
+            {
+                declareStarted.TrySetResult();
+                await releaseDeclaration.Task;
+            });
+        Service.DeclarationWaitTimeout = TimeSpan.FromMilliseconds(100);
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+        await declareStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var registered = await Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(registered).IsFalse();
+        await setup.Client.DidNotReceive().RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+
+        releaseDeclaration.SetResult();
+        await setup.ConnectedAndReconnectEnabled.Task;
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task RegisterDeploymentSite_FromTheCrPath_AFailedDeclarationReleasesTheHold()
+    {
+        // A declaration that fails with something other than a HubException breaks the connect callback; the held
+        // CR-path registration must not wait for a declaration that will not come.
+        OperatorOptions.AutoManageDeploymentSites = false;
+        OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string tenantId = "tenant-a";
+        const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
+        var setup = SetupClient();
+        setup.Client.IsAlive.Returns(true);
+        setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
+            .ThrowsAsync(new InvalidOperationException("connection lost"));
+
+        var hosted = (IHostedService)Service;
+        await hosted.StartAsync(CancellationToken.None);
+
+        var registered = await Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(registered).IsTrue();
+        await hosted.StopAsync(CancellationToken.None);
+    }
+
     private ClientSetup SetupClient()
     {
         var client = Substitute.For<IOperatorHubClient>();

@@ -108,6 +108,26 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// <summary>Prefix of the <c>helm --description</c> text that carries the desired-state fingerprint.</summary>
     internal const string DeployStampPrefix = "octo-deploy:";
 
+    /// <summary>
+    /// The workload kinds this operator deploys with their own handling (namespace, owner reference, secret tiers).
+    /// The single source of both gates: <c>OperatorHubService</c> declares exactly these to the controller (which then
+    /// sends a workload of any other kind to no operator of this build), and <see cref="DeployAsync"/> refuses any
+    /// other kind before a helm run.
+    /// </summary>
+    internal static readonly IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes =
+    [
+        WorkloadTypeDto.Adapter,
+        WorkloadTypeDto.Application,
+        WorkloadTypeDto.AdapterPool,
+        WorkloadTypeDto.AgentHost,
+    ];
+
+    /// <summary>
+    /// The kinds the deploy gate admits; <see cref="SupportedWorkloadTypes"/> in production. Tests narrow it to prove
+    /// that the gate follows the declaration and not the enum.
+    /// </summary>
+    internal IReadOnlyList<WorkloadTypeDto> DeclaredWorkloadTypes { get; init; } = SupportedWorkloadTypes;
+
     public WorkloadReconciler(IHelmRunner helm, IDeploymentSiteKubernetesGateway gateway,
         IWorkloadDiagnosticsCollector diagnostics,
         IServiceProvider serviceProvider,
@@ -145,12 +165,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// </summary>
     public async Task DeployAsync(WorkloadDeployedDto workload, CancellationToken cancellationToken)
     {
-        // A kind this build has no handling for (a value appended after it was built) is never deployed under a
-        // default: the namespace, owner reference and secret tiers below all depend on the kind.
-        if (!Enum.IsDefined(workload.WorkloadType))
+        // Only a kind this operator declared to the controller is deployed (one list for the declaration and this
+        // gate). Any other kind - a value appended after this build, or a defined one left out of the declaration -
+        // is never deployed under a default: the namespace, owner reference and secret tiers below depend on the kind.
+        if (!DeclaredWorkloadTypes.Contains(workload.WorkloadType))
         {
             throw new InvalidOperationException(
-                $"Workload '{workload.WorkloadName}' has the workload type {(int)workload.WorkloadType}, which this operator does not know. Nothing was installed; update the operator.");
+                $"Workload '{workload.WorkloadName}' has the workload type {(int)workload.WorkloadType}, which this operator does not support. Nothing was installed; update the operator.");
         }
 
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);

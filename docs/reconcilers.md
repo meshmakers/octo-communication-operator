@@ -150,12 +150,21 @@ the `WorkloadReconciler` over the `helm` CLI.
   override and never in a values file. It deploys into the deployment site namespace like an application. Tests:
   `AppendClusterSecretsTests` (`AgentHost_*`), `AgentHostWorkloadDeployTests`.
 
-  **A workload kind the operator does not know is never deployed.** `DeployAsync` refuses a `WorkloadType` outside
-  the enum of this build before any helm run; the operator declares its kinds to the controller with
-  `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller that pre-dates the method
-  answers with a `HubException`, which is logged), and the controller sends a kind only to an operator that declared
-  it. Tests: `ExecuteAsyncTests` (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost`,
-  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`), `AgentHostWorkloadDeployTests`.
+  **Only a declared workload kind is deployed.** One list, `WorkloadReconciler.SupportedWorkloadTypes`, is both the
+  declaration and the deploy gate: `DeployAsync` refuses any `WorkloadType` not in it before any helm run (a value
+  appended after this build as well as a defined one left out of the list), and the operator declares exactly that
+  list to the controller with `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller
+  that pre-dates the method answers with a `HubException`, which is logged). The controller sends a kind only to an
+  operator that declared it. A site registration replays the site's queued workloads, so no site registers on a
+  connection before its declaration: the connect callback declares before its replay, and a registration from a
+  `DeploymentSite` CR reconcile (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`) waits until the current
+  connection declared (also released when the declaration failed; after `DeclarationWaitTimeout`, 30 s, it is
+  deferred to the replay or the retry loop). Residual: between a reconnect and the first line of its callback the
+  previous connection's completed gate still lets a CR registration through. Tests: `ExecuteAsyncTests`
+  (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters`,
+  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`),
+  `AgentHostWorkloadDeployTests` (`Deploy_UnknownWorkloadType_InstallsNothing`,
+  `Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing`, `DeclarationAndDeployGate_UseOneList`).
 
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised

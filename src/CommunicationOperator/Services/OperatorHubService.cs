@@ -33,6 +33,13 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     // service returns early without building a client).
     private IOperatorHubClient? _client;
 
+    // AB#11118: completed once the current connection ran RegisterOperatorAsync and declared its workload kinds
+    // (also when that failed). A DeploymentSite CR reconcile registers its site through RegisterDeploymentSiteAsync,
+    // and the controller replays the site's queued workloads on that registration; registered before the
+    // declaration, the controller would take this operator for one without agent host support. So the CR path waits
+    // here. Replaced by a pending gate when a connection is created and at the start of every connect callback.
+    private volatile TaskCompletionSource _workloadTypesDeclared = NewDeclarationGate();
+
     // Latches to 1 the first time a controller rejects
     // ReportWorkloadDeploymentProgressAsync with HubException (older
     // controller build that does not implement the method). Subsequent calls
@@ -103,6 +110,11 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 tenantId, deploymentSiteRtId);
             return false;
         }
+        if (!await WaitForWorkloadTypeDeclarationAsync(tenantId, deploymentSiteRtId))
+        {
+            return false;
+        }
+
         try
         {
             await client.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
@@ -253,6 +265,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         };
 
         var client = _clientFactory.Create(clientOptions, this);
+        _workloadTypesDeclared = NewDeclarationGate();
         _client = client;
 
         var onReconnect = async (bool isReconnect) =>
@@ -266,16 +279,38 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();
             deploymentSiteService.ResetRegistrationState();
 
-            // Declare our mode to the controller so it can validate that we
-            // only register deployment sites whose Environment matches it (central op
-            // → Cloud, edge op → Edge). Without this declaration the
-            // controller treats us as legacy and skips enforcement.
-            var deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
+            // Hold the CR-path registrations (RegisterDeploymentSiteAsync) until this connection declared its
+            // workload kinds. The gate of the first connect is the pending one set when the client was created; on a
+            // reconnect the previous connection's gate is completed, so a new pending one replaces it here.
+            var declaration = _workloadTypesDeclared;
+            if (declaration.Task.IsCompleted)
+            {
+                declaration = NewDeclarationGate();
+                _workloadTypesDeclared = declaration;
+            }
 
-            // Before any deployment site registers (its registration replays queued workloads): tell the controller
-            // which workload kinds this operator deploys with their own handling, so it never sends one this build
-            // would deploy as another kind.
-            await DeclareSupportedWorkloadTypesAsync(client);
+            DeployedDeploymentSiteDto[] deployedDeploymentSites;
+            try
+            {
+                // Declare our mode to the controller so it can validate that we
+                // only register deployment sites whose Environment matches it (central op
+                // → Cloud, edge op → Edge). Without this declaration the
+                // controller treats us as legacy and skips enforcement.
+                deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
+
+                // Before any deployment site registers (its registration replays queued workloads), on this
+                // callback's replay below and on the CR path held above: tell the controller which workload kinds
+                // this operator deploys with their own handling, so it never sends one this build would deploy as
+                // another kind.
+                await DeclareSupportedWorkloadTypesAsync(client);
+            }
+            finally
+            {
+                // Released also when the registration or the declaration failed: a held CR reconcile then goes on
+                // against the connection as before (and fails or is retried there), it never waits for a callback
+                // that will not come.
+                declaration.TrySetResult();
+            }
 
             if (_options.AutoManageDeploymentSites)
             {
@@ -892,16 +927,43 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     }
 
     /// <summary>
-    /// The workload kinds this operator deploys with their own handling (namespace, owner reference, secret tiers).
-    /// The controller sends a workload of any other kind to no operator of this build.
+    /// The workload kinds this operator declares to the controller: <see cref="WorkloadReconciler.SupportedWorkloadTypes"/>,
+    /// the same list the reconciler's deploy gate checks, so the declaration and the gate cannot drift apart.
     /// </summary>
-    internal static readonly IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes =
-    [
-        WorkloadTypeDto.Adapter,
-        WorkloadTypeDto.Application,
-        WorkloadTypeDto.AdapterPool,
-        WorkloadTypeDto.AgentHost,
-    ];
+    internal static IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes => WorkloadReconciler.SupportedWorkloadTypes;
+
+    /// <summary>How long a CR-path registration waits for the declaration of the current connection.</summary>
+    internal TimeSpan DeclarationWaitTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    private static TaskCompletionSource NewDeclarationGate() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Waits until the current connection declared its workload kinds (AB#11118). After
+    /// <see cref="DeclarationWaitTimeout"/> the registration is deferred (false): the site stays unregistered and the
+    /// connect callback's replay or the retry loop registers it after the declaration.
+    /// </summary>
+    private async Task<bool> WaitForWorkloadTypeDeclarationAsync(string tenantId, string deploymentSiteRtId)
+    {
+        var declaration = _workloadTypesDeclared.Task;
+        if (declaration.IsCompleted)
+        {
+            return true;
+        }
+
+        try
+        {
+            await declaration.WaitAsync(DeclarationWaitTimeout);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogDebug(
+                "Workload kinds not declared on the operator-hub connection yet; deferring RegisterDeploymentSiteAsync for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} (will be replayed after the declaration)",
+                tenantId, deploymentSiteRtId);
+            return false;
+        }
+    }
 
     /// <summary>
     /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. A controller that pre-dates the method
