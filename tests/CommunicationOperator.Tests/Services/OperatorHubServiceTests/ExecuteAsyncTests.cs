@@ -1,5 +1,7 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
+using Meshmakers.Octo.Communication.Operator.Entities;
+using Meshmakers.Octo.Communication.Operator.Models;
 using Meshmakers.Octo.Communication.Operator.Services;
 using Meshmakers.Octo.Sdk.ServiceClient.CommunicationControllerServices;
 using Microsoft.AspNetCore.SignalR;
@@ -112,12 +114,26 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
     }
 
     [Test]
-    public async Task ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost()
+    public async Task ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters()
     {
         // The controller sends an agent host only to an operator that declared it; without the declaration it
-        // would refuse every agent host deploy to this site.
+        // would refuse every agent host deploy to this site. A site registration replays the queued workloads, so
+        // the declaration must come first.
         OperatorOptions.AutoManageDeploymentSites = false;
         OperatorOptions.CommunicationControllerUri = "https://controller";
+        const string tenantId = "tenant-a";
+        const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
+        var owned = new DeploymentSite(
+            new K8DeploymentSite { TenantId = tenantId, DeploymentSiteRtId = deploymentSiteRtId, Namespace = "octo" },
+            new V1DeploymentSiteEntity
+            {
+                Spec = new V1DeploymentSiteEntity.V1DeploymentSiteEntitySpec
+                {
+                    TenantId = tenantId,
+                    DeploymentSiteRtId = deploymentSiteRtId,
+                },
+            });
+        DeploymentSiteService.GetDeploymentSites().Returns(new[] { owned });
 
         var setup = SetupClient();
         setup.Client.RegisterOperatorAsync(Arg.Any<bool?>())
@@ -127,9 +143,14 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         await hosted.StartAsync(CancellationToken.None);
         await setup.ConnectedAndReconnectEnabled.Task;
 
-        await setup.Client.Received(1).DeclareSupportedWorkloadTypesAsync(Arg.Is<IReadOnlyList<WorkloadTypeDto>>(
-            types => types.Contains(WorkloadTypeDto.AgentHost) && types.Contains(WorkloadTypeDto.Adapter) &&
-                     types.Contains(WorkloadTypeDto.Application) && types.Contains(WorkloadTypeDto.AdapterPool)));
+        Received.InOrder(() =>
+        {
+            setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Is<IReadOnlyList<WorkloadTypeDto>>(
+                types => types.Contains(WorkloadTypeDto.AgentHost) && types.Contains(WorkloadTypeDto.Adapter) &&
+                         types.Contains(WorkloadTypeDto.Application) && types.Contains(WorkloadTypeDto.AdapterPool)));
+            setup.Client.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+        });
+        await setup.Client.Received(1).DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>());
 
         await hosted.StopAsync(CancellationToken.None);
     }
