@@ -150,6 +150,23 @@ internal class WorkloadSecretReferencesTests
     }
 
     [Test]
+    [Arguments("v1", "ConfigMap")]
+    [Arguments("example.io/v1", "Runner")]
+    public async Task ItemsOfAnObjectThatIsNoList_DoNotCountAsRendered(string apiVersion, string kind)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
+        var decoyDocument =
+            $"\n---\napiVersion: {apiVersion}\nkind: {kind}\nmetadata:\n  name: decoy\nitems:\n" +
+            "  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task AListItemSecret_CountsAsRendered()
     {
         var podSpecYaml =

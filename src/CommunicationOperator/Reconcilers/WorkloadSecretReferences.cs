@@ -7,7 +7,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     Every workload shares its namespace with the platform's Secrets (database, broker, identity signing key, the
 ///     operator's cluster secrets) and with the operator Secrets of the other releases, and their names are
 ///     predictable. A pod of a workload may therefore reference only the Secrets its release manifest renders and its
-///     own operator Secret, through env, envFrom, a secret volume or a projected volume. Every mapping of the release
+///     own operator Secret (a v1 Secret of the release namespace that is a document or an item of a List kind),
+///     through env, envFrom, a secret volume or a projected volume. Every mapping of the release
 ///     and its hooks that holds containers or volumes is judged as a pod spec, whatever object or list item carries
 ///     it, and a document that is no plain tree (merge keys, tags, a key text twice) is refused. Secrets a hook renders
 ///     do not count, and a hook may render a Secret only under its release name: helm replaces an existing object
@@ -129,6 +130,12 @@ public static class WorkloadSecretReferences
         }
 
         yield return objectMapping;
+        var isListKind = Scalar(objectMapping, "kind")?.EndsWith("List", StringComparison.Ordinal) == true;
+        if (!isListKind)
+        {
+            yield break;
+        }
+
         foreach (var listItem in MappingItems(objectMapping, "items"))
         {
             foreach (var nestedObject in KubernetesObjects(listItem))
