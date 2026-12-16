@@ -1232,10 +1232,21 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         await _helm.UninstallAsync(release, ns, cancellationToken);
 
-        if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
+        var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
+        if (existingSecret is null)
         {
-            await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
+            return;
         }
+
+        if (!IsOperatorSecretOf(existingSecret, workload.WorkloadRtId))
+        {
+            _logger.LogWarning(
+                "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload rtId {WorkloadRtId}; left in place",
+                secretName, ns, workload.WorkloadRtId);
+            return;
+        }
+
+        await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
     }
 
     public async Task<int> ScaleAsync(ScaleWorkloadDto workload, CancellationToken cancellationToken)
@@ -1264,9 +1275,20 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     {
         var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
 
+        var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
+        if (existingSecret is not null && !IsOperatorSecretOf(existingSecret, workload.WorkloadRtId))
+        {
+            _logger.LogError(
+                "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload '{WorkloadName}' (rtId {WorkloadRtId}); deploy refused",
+                secretName, ns, workload.WorkloadName, workload.WorkloadRtId);
+            throw new WorkloadSecretReferenceException(
+                $"Secret '{secretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
+                "the operator neither replaces nor deletes it.");
+        }
+
         if (secretEntries.Length == 0)
         {
-            if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
+            if (existingSecret is not null)
             {
                 _logger.LogInformation("No secret values for release '{Secret}'; removing stale secret", secretName);
                 await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
@@ -1276,7 +1298,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         // Always replace: simplest path that handles add / update / remove
         // of individual keys without per-key diffing.
-        if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
+        if (existingSecret is not null)
         {
             await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
         }
@@ -1297,8 +1319,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 {
                     ["octo-mesh.meshmakers.io/tenant"] = SanitizeLabelValue(workload.TenantId),
                     ["octo-mesh.meshmakers.io/deployment-site-rt-id"] = workload.DeploymentSiteRtId,
-                    ["octo-mesh.meshmakers.io/workload-rt-id"] = workload.WorkloadRtId,
-                    ["octo-mesh.meshmakers.io/managed-by"] = "communication-operator",
+                    [WorkloadRtIdLabel] = workload.WorkloadRtId,
+                    [ManagedByLabel] = OperatorManagerName,
                 },
                 Annotations = new Dictionary<string, string>
                 {
@@ -1641,6 +1663,19 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         K8sNaming.DnsName(K8sNaming.DefaultDnsNameMaxLength, tenantId, workloadRtId);
 
     internal static string SecretName(string release) => $"{release}-octo-secrets";
+
+    private static bool IsOperatorSecretOf(V1Secret secret, string workloadRtId)
+    {
+        var labels = secret.Metadata?.Labels;
+        return labels is not null &&
+               labels.TryGetValue(ManagedByLabel, out var managedBy) && managedBy == OperatorManagerName &&
+               labels.TryGetValue(WorkloadRtIdLabel, out var labelledWorkloadRtId) &&
+               labelledWorkloadRtId == workloadRtId;
+    }
+
+    private const string ManagedByLabel = "octo-mesh.meshmakers.io/managed-by";
+    private const string OperatorManagerName = "communication-operator";
+    private const string WorkloadRtIdLabel = "octo-mesh.meshmakers.io/workload-rt-id";
 
     /// <summary>
     /// Coerces an arbitrary string into a valid Kubernetes label value.

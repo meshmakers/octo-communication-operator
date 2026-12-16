@@ -54,6 +54,20 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         }
     }
 
+    public async Task<V1Secret?> ReadSecretAsync(string @namespace, string name,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await _kubernetesClient.CoreV1.ReadNamespacedSecretAsync(name, @namespace,
+                cancellationToken: cancellationToken);
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public Task CreateSecretAsync(string @namespace, V1Secret secret, CancellationToken cancellationToken = default) =>
         _kubernetesClient.CoreV1.CreateNamespacedSecretAsync(secret, @namespace, cancellationToken: cancellationToken);
 

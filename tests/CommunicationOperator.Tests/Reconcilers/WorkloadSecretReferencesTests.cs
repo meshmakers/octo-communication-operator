@@ -240,6 +240,34 @@ internal class WorkloadSecretReferencesTests
     }
 
     [Test]
+    [Arguments("t1-other-octo-secrets")]
+    [Arguments("octo-secrets-octo-secrets")]
+    public async Task AManifestSecretNamedLikeAnotherOperatorSecret_IsRefused(string renderedSecretName)
+    {
+        var podSpecYaml =
+            "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n" +
+            $"                name: {renderedSecretName}\n";
+        var secretDocument = $"\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: {renderedSecretName}\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, secretDocument), ReleaseName,
+            ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsGreaterThanOrEqualTo(1);
+        await Assert.That(violations.Any(violation => violation.Contains("operator Secret"))).IsTrue();
+    }
+
+    [Test]
+    public async Task AManifestSecretNamedLikeAnotherOperatorSecret_IsRefusedEvenWithoutAReference()
+    {
+        var secretDocument = "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: t1-other-octo-secrets\n";
+
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", secretDocument), ReleaseName, ReleaseNamespace);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task NoRenderedRelease_IsRefused()
     {
         var violations = WorkloadSecretReferences.Violations(null, ReleaseName, ReleaseNamespace);

@@ -34,8 +34,8 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     [Test]
     public async Task DeployAsync_NoSecrets_RemovesStaleSecretIfPresent()
     {
-        Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(true);
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret());
 
         await Reconciler.DeployAsync(BaseDto(), CancellationToken.None);
 
@@ -94,10 +94,43 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    [Arguments("65d5c447b420da3fb12381ff", "communication-operator")]
+    [Arguments(WorkloadRtId, "someone-else")]
+    [Arguments("", "")]
+    public async Task DeployAsync_ASecretOfItsNameThatIsNotItsOperatorSecret_IsRefusedAndLeftAlone(
+        string labelledWorkloadRtId, string labelledManager)
+    {
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret(labelledWorkloadRtId, labelledManager));
+
+        await Assert.That(async () => await Reconciler.DeployAsync(BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "x", Value = "y", IsSecret = true },
+        }), CancellationToken.None)).Throws<WorkloadSecretReferenceException>();
+
+        await Gateway.DidNotReceiveWithAnyArgs().DeleteSecretAsync(default!, default!, default);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_NoSecrets_ASecretOfItsNameThatIsNotItsOperatorSecret_IsRefusedAndLeftAlone()
+    {
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret("65d5c447b420da3fb12381ff"));
+
+        await Assert.That(async () => await Reconciler.DeployAsync(BaseDto(), CancellationToken.None))
+            .Throws<WorkloadSecretReferenceException>();
+
+        await Gateway.DidNotReceiveWithAnyArgs().DeleteSecretAsync(default!, default!, default);
+    }
+
+    [Test]
     public async Task DeployAsync_WithSecrets_ReplacesExistingSecret()
     {
-        Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(true);
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret());
 
         await Reconciler.DeployAsync(BaseDto(new[]
         {

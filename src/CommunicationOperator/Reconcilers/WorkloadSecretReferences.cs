@@ -14,7 +14,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     it, and a document that is no plain tree (merge keys, tags, a key text twice) is refused. Secrets a hook renders
 ///     do not count, and a hook may render a Secret only under exactly its release name: helm replaces an existing
 ///     object of a hook's name, and a longer name may be another release's (a tenant id may start with this release
-///     name) or this release's operator Secret. A manifest Secret counts only as a v1 Secret of the release namespace. Image pull secrets give the pod nothing to
+///     name) or this release's operator Secret. A manifest Secret counts only as a v1 Secret of the release namespace, and the manifest may not render a Secret named like another release's operator Secret (<c>*-octo-secrets</c>). Image pull secrets give the pod nothing to
 ///     read and are not judged.
 /// </summary>
 public static class WorkloadSecretReferences
@@ -42,6 +42,15 @@ public static class WorkloadSecretReferences
         foreach (var manifestRoot in manifestRoots)
         {
             CollectRenderedSecretNames(manifestRoot, releaseNamespace, allowedSecretNames);
+        }
+
+        var operatorSecretSuffix = WorkloadReconciler.SecretName(string.Empty);
+        foreach (var foreignOperatorSecretName in manifestRoots.SelectMany(RenderedSecretNames)
+                     .Where(name => name.EndsWith(operatorSecretSuffix, StringComparison.Ordinal))
+                     .Where(name => name != ownOperatorSecretName)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            violations.Add($"the release renders Secret '{foreignOperatorSecretName}', named like another release's operator Secret");
         }
 
         foreach (var hookRoot in hookRoots)

@@ -21,6 +21,9 @@ public interface IDeploymentSiteKubernetesGateway
 
     Task CreateSecretAsync(string @namespace, V1Secret secret, CancellationToken cancellationToken = default);
 
+    /// <summary>The Secret, or <c>null</c> when it does not exist.</summary>
+    Task<V1Secret?> ReadSecretAsync(string @namespace, string name, CancellationToken cancellationToken = default);
+
     Task DeleteSecretAsync(string @namespace, string name, CancellationToken cancellationToken = default);
 
     /// <summary>

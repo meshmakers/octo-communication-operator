@@ -34,6 +34,19 @@ internal abstract class WorkloadReconcilerTestsBase
     ///     The env entry of the MCP server allow-list as the adapter chart renders it from the operator's --set; a mesh
     ///     adapter release without it is refused (<see cref="WorkloadMcpServerAllowListProof" />).
     /// </summary>
+    protected static k8s.Models.V1Secret OperatorSecret(string workloadRtId = WorkloadRtId,
+        string managedBy = "communication-operator") => new()
+    {
+        Metadata = new k8s.Models.V1ObjectMeta
+        {
+            Labels = new Dictionary<string, string>
+            {
+                ["octo-mesh.meshmakers.io/workload-rt-id"] = workloadRtId,
+                ["octo-mesh.meshmakers.io/managed-by"] = managedBy,
+            },
+        },
+    };
+
     protected static string McpServerAllowListEnvironmentEntry(string renderedValue = "") =>
         $"            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n" +
         $"              value: \"{renderedValue}\"\n";

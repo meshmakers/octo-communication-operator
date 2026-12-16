@@ -352,6 +352,18 @@ namespace is refused by design; the deployed charts (mesh, EDA, Loxone, finAPI, 
 meshmakers-app, voest-app, energy-community-app) reference only Secrets they render. Tests:
 `WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
 
+**Operator Secrets stay with their workload.** The release manifest may not render a Secret whose name ends with
+`-octo-secrets` other than its own `{release}-octo-secrets`: such a name is another release's operator Secret, and helm
+would take it over. The operator itself writes, replaces and deletes `{release}-octo-secrets` only when the Secret it
+finds there carries `octo-mesh.meshmakers.io/managed-by=communication-operator` and this workload's
+`octo-mesh.meshmakers.io/workload-rt-id`; a Secret of that name without both labels refuses the deploy with
+`WorkloadSecretReferenceException` and is left in place on undeploy (with a warning). Tests:
+`WorkloadReconcilerTests/DeployAsyncTests.cs`, `WorkloadReconcilerTests/UndeployAsyncTests.cs`.
+
+A reconciliation that finds its desired state already deployed (AB#6471) returns before this check too: a release
+installed before this rule that references a foreign Secret keeps running until its next deploy or changed
+reconciliation, which is then refused.
+
 Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
 emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
 `containers` list) is not judged as a pod spec.
