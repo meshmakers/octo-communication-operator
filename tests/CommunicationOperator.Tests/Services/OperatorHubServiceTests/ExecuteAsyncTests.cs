@@ -327,11 +327,17 @@ public class ExecuteAsyncTests : OperatorHubServiceTestsBase
         const string deploymentSiteRtId = "65d5c447b420da3fb12381a1";
         var setup = SetupClient();
         setup.Client.IsAlive.Returns(true);
+        var declareAttempted = new TaskCompletionSource();
         setup.Client.DeclareSupportedWorkloadTypesAsync(Arg.Any<IReadOnlyList<WorkloadTypeDto>>())
-            .ThrowsAsync(new InvalidOperationException("connection lost"));
+            .Returns(_ =>
+            {
+                declareAttempted.TrySetResult();
+                return Task.FromException(new InvalidOperationException("connection lost"));
+            });
 
         var hosted = (IHostedService)Service;
         await hosted.StartAsync(CancellationToken.None);
+        await declareAttempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         var registered = await Service.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId)
             .WaitAsync(TimeSpan.FromSeconds(10));
