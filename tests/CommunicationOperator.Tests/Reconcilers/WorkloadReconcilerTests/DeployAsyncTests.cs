@@ -433,9 +433,10 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             .Returns(new HelmRenderedRelease("1.2.3",
                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
                 "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" + McpServerAllowListEnvironmentEntry() +
                 (mode is null
                     ? string.Empty
-                    : $"          env:\n            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"{mode}\"\n"),
+                    : $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"{mode}\"\n"),
                 []));
 
     [Test]
@@ -541,6 +542,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
                 "          env:\n" +
                 $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                McpServerAllowListEnvironmentEntry() +
                 (typeRolesMode is null
                     ? string.Empty
                     : $"            - name: {WorkloadWriteModeBound.TypeRolesEnvironmentVariable}\n              value: \"{typeRolesMode}\"\n"),

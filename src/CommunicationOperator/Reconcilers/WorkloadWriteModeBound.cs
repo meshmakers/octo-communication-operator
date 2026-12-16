@@ -169,7 +169,7 @@ public static class WorkloadWriteModeBound
         return rank(value) >= boundRank ? null : $"runs {environmentVariable}='{value}'";
     }
 
-    private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
+    internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
         List<string> violations)
     {
         if (string.IsNullOrWhiteSpace(manifest))
@@ -222,10 +222,10 @@ public static class WorkloadWriteModeBound
         return current;
     }
 
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
+    internal static YamlNode? Child(YamlMappingNode mapping, string key) =>
         mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
 
-    private static string? Scalar(YamlMappingNode mapping, string key) =>
+    internal static string? Scalar(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
 }
 

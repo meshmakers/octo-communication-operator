@@ -32,7 +32,7 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
         Values = overrides ?? Array.Empty<ValueOverrideDto>(),
     };
 
-    private void RenderAdapter() =>
+    private void RenderAdapter(string? renderedAllowList) =>
         Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
                 Arg.Any<CancellationToken>())
@@ -40,7 +40,11 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
                 "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
                 "          env:\n" +
-                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n",
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                (renderedAllowList == null
+                    ? string.Empty
+                    : $"            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n" +
+                      $"              value: \"{renderedAllowList}\"\n"),
                 []));
 
     private Task InstalledWithAllowList(string? expected) =>
@@ -94,7 +98,7 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
         string expected)
     {
         Options.McpServerAllowList = clusterValue;
-        RenderAdapter();
+        RenderAdapter(expected);
         var dto = AdapterDto(overrides: new[]
         {
             new ValueOverrideDto { Path = AllowListPath, Value = TenantChosenServer },
@@ -118,7 +122,45 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
     public async Task DeployAsync_ChartOutsideTheList_PassesNoAllowList()
     {
         Options.McpServerAllowList = "https://mcp.example.test";
-        RenderAdapter();
+        RenderAdapter(null);
+
+        await Reconciler.DeployAsync(AdapterDto("voest-app"), CancellationToken.None);
+
+        await InstalledWithAllowList(null);
+    }
+
+    [Test]
+    [Arguments(null, null)]
+    [Arguments("", null)]
+    [Arguments("https://mcp.example.test", null)]
+    [Arguments("https://mcp.example.test", "")]
+    [Arguments("", TenantChosenServer)]
+    [Arguments("https://mcp.example.test", TenantChosenServer)]
+    public async Task DeployAsync_RenderedAllowListIsNotTheClusterValue_IsRefusedBeforeSecretAndInstall(
+        string? clusterValue, string? renderedAllowList)
+    {
+        Options.McpServerAllowList = clusterValue;
+        RenderAdapter(renderedAllowList);
+        var dto = AdapterDto(overrides: new[]
+        {
+            new ValueOverrideDto { Path = "secrets.x", Value = "s", IsSecret = true },
+        });
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(dto, CancellationToken.None))
+            .Throws<WorkloadWriteModeBoundException>();
+
+        await Assert.That(refusal!.Message).Contains(WorkloadMcpServerAllowListProof.EnvironmentVariable);
+        await Assert.That(refusal.Message).Contains("operator.mcpServerAllowList");
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task DeployAsync_ChartOutsideTheList_IsNotJudged()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        RenderAdapter(TenantChosenServer);
 
         await Reconciler.DeployAsync(AdapterDto("voest-app"), CancellationToken.None);
 

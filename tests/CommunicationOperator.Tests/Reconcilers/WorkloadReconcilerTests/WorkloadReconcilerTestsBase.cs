@@ -30,9 +30,27 @@ internal abstract class WorkloadReconcilerTestsBase
     protected readonly WorkloadAllowListOptions AllowList = new();
     protected readonly WorkloadReconciler Reconciler;
 
+    /// <summary>
+    ///     The env entry of the MCP server allow-list as the adapter chart renders it from the operator's --set; a mesh
+    ///     adapter release without it is refused (<see cref="WorkloadMcpServerAllowListProof" />).
+    /// </summary>
+    protected static string McpServerAllowListEnvironmentEntry(string renderedValue = "") =>
+        $"            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n" +
+        $"              value: \"{renderedValue}\"\n";
+
     protected WorkloadReconcilerTestsBase()
     {
         Helm = Substitute.For<IHelmRunner>();
+        // Default: the dry run renders one container with the cluster's (empty) MCP server allow-list and no chart
+        // version of its own, so the deploy installs the workload's version and every rendered-release proof passes.
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease(null,
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" + McpServerAllowListEnvironmentEntry(),
+                []));
         Gateway = Substitute.For<IDeploymentSiteKubernetesGateway>();
         Diagnostics = Substitute.For<IWorkloadDiagnosticsCollector>();
         // Default: collector returns nothing, so a HelmException from the
