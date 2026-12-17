@@ -476,7 +476,9 @@ the allow-list's limits) is refused, because the Kubernetes decoder reads such f
 counts only as an `apiVersion: v1` Secret of the release namespace that is a document or an item of a `List` kind (a Secret-shaped
 mapping nested in another object, under `items` of a kind that is no list, or in a List nested in a List, does not count), and only without an `items`
 key of its own, whatever its value: apimachinery decodes an object with `items` as a list, so a Secret with
-`items: []` creates nothing. Secrets that only a hook renders do not count, and a
+`items: []` creates nothing. Every list item names its own `apiVersion` and `kind`, because Kubernetes takes a missing
+one from the list. An object that carries a pod may not name a namespace other than the release namespace, where its
+Secret names are looked up. Secrets that only a hook renders do not count, and a
 hook may render a Secret only under exactly the release name: helm deletes and recreates an existing
 object of a hook's name, so a hook Secret could replace a platform Secret, and a name that only starts with the release
 name and `-` may belong to another release (a tenant id may start with this release name, `{tenant}-{rtId}`) or be
@@ -494,7 +496,8 @@ Secrets its manifest and hooks render.
 ends with `-octo-secrets` other than the operator Secret of this deploy: such a name is another release's operator Secret, and helm
 would take it over. The operator itself writes, replaces and deletes `{release}-octo-secrets` only when the Secret it
 finds there carries `octo-mesh.meshmakers.io/managed-by=communication-operator` and this workload's
-`octo-mesh.meshmakers.io/workload-rt-id`; a Secret of that name without both labels refuses the deploy with
+`octo-mesh.meshmakers.io/workload-rt-id` and `octo-mesh.meshmakers.io/tenant` (compared without case); two tenant ids
+such as `x_y` and `x-y` can give one release name. A Secret of that name without all three labels refuses the deploy with
 `WorkloadSecretReferenceException` and is left in place on undeploy (with a warning). A deploy with cluster secrets does
 not write that name; it leaves such a Secret in place with a warning. Tests:
 `WorkloadReconcilerTests/DeployAsyncTests.cs`, `WorkloadReconcilerTests/UndeployAsyncTests.cs`.

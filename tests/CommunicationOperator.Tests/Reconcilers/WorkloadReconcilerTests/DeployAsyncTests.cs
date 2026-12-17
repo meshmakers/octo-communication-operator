@@ -115,6 +115,25 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    [Arguments("other_tenant")]
+    [Arguments("")]
+    public async Task DeployAsync_TheOperatorSecretOfAnotherTenantWithTheSameReleaseName_IsRefusedAndLeftAlone(
+        string tenantLabel)
+    {
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret(tenantLabel: tenantLabel));
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(BaseDto(new[]
+        {
+            new ValueOverrideDto { Path = "x", Value = "y", IsSecret = true },
+        }), CancellationToken.None)).Throws<WorkloadSecretReferenceException>();
+
+        await Assert.That(refusal!.Message).Contains("is not the operator Secret of");
+        await Gateway.DidNotReceiveWithAnyArgs().DeleteSecretAsync(default!, default!, default);
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+    }
+
+    [Test]
     public async Task DeployAsync_NoSecrets_ASecretOfItsNameThatIsNotItsOperatorSecret_IsRefusedAndLeftAlone()
     {
         Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())

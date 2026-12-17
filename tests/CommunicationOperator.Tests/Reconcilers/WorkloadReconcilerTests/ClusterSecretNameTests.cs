@@ -32,6 +32,7 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
 
     private static Dictionary<string, string> OperatorLabels => new()
     {
+        ["octo-mesh.meshmakers.io/tenant"] = TenantId,
         ["octo-mesh.meshmakers.io/workload-rt-id"] = WorkloadRtId,
         ["octo-mesh.meshmakers.io/managed-by"] = "communication-operator",
     };
@@ -377,6 +378,33 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
         }, CancellationToken.None);
 
         await Assert.That(_secrets.Names).IsEmpty();
+    }
+
+    [Test]
+    public async Task SecretsOfAnotherTenantWithTheSameReleaseName_StayAfterADeploy()
+    {
+        var otherTenantLabels = OperatorLabels;
+        otherTenantLabels["octo-mesh.meshmakers.io/tenant"] = "other_tenant";
+        var otherRandomName = OperatorSecretName.NewRandom(Release);
+        _secrets.Put(FixedName, MongoKey, MongoPassword, otherTenantLabels);
+        _secrets.Put(otherRandomName, MongoKey, MongoPassword, otherTenantLabels);
+
+        await Deploy(Adapter());
+
+        await Assert.That(_secrets.Names).Contains(FixedName);
+        await Assert.That(_secrets.Names).Contains(otherRandomName);
+    }
+
+    [Test]
+    public async Task EarlierSecretWhoseTenantLabelDiffersOnlyInCase_IsRemoved()
+    {
+        var earlierLabels = OperatorLabels;
+        earlierLabels["octo-mesh.meshmakers.io/tenant"] = TenantId.ToUpperInvariant();
+        _secrets.Put(FixedName, MongoKey, MongoPassword, earlierLabels);
+
+        await Deploy(Adapter());
+
+        await Assert.That(_secrets.Names).DoesNotContain(FixedName);
     }
 
     [Test]
