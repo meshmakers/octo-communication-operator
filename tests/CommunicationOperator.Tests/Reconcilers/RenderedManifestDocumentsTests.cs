@@ -102,6 +102,69 @@ internal class RenderedManifestDocumentsTests
         await Assert.That(allowListRules).Contains(WorkloadAllowList.RenderedManifestRule);
     }
 
+    /// <summary>First lines Kubernetes keeps as text of the document, or refuses; none of them is a separator.</summary>
+    public static IEnumerable<Func<string>> FirstLinesThatAreNoSeparator() =>
+    [
+        () => "---#: ",
+        () => "---#",
+        () => "---\u00A0#: ",
+        () => "---\u00A0",
+        () => "---\u3000#: ",
+        () => "---\u2003",
+        () => "--- \u00A0#: ",
+        () => "---\t\u3000",
+        () => "---- ",
+        () => "---: ",
+        () => "--- a: ",
+        () => "...",
+        () => "... # ",
+        () => "\uFEFF---",
+        () => "\uFEFF"
+    ];
+
+    [Test]
+    [MethodDataSource(nameof(FirstLinesThatAreNoSeparator))]
+    public async Task AHookWhoseFirstLineIsNoSeparator_IsRefusedByEveryReader(string firstLine)
+    {
+        foreach (var lineEnd in new[] { "\n", "\r\n" })
+        {
+            var release = Release(ConfigMap, Hook((firstLine + "\n" + ConfigMap).Replace("\n", lineEnd)));
+
+            await Assert.That(SecretViolations(release)).IsNotEmpty();
+            await Assert.That(AgentHostSecretReferences.Violations(release, ReleaseName, OwnOperatorSecret)).IsNotEmpty();
+            var allowListRules = (await AllowListViolations(release)).Select(violation => violation.Rule);
+            await Assert.That(allowListRules).Contains(WorkloadAllowList.RenderedManifestRule);
+        }
+    }
+
+    [Test]
+    [Arguments("---#: '")]
+    [Arguments("---\u00A0#: '")]
+    [Arguments("---\u3000#: '")]
+    public async Task APodKubernetesReadsBehindAKeptFirstLine_DoesNotStayUnnoticed(string firstLine)
+    {
+        var hook = $"{firstLine}\na: '\n{PodReadingTheSecret}b: '\n{ConfigMap}# '\n";
+
+        await Assert.That(SecretViolations(Release(ConfigMap, Hook(hook)))).IsNotEmpty();
+    }
+
+    [Test]
+    [Arguments("---")]
+    [Arguments("--- ")]
+    [Arguments("---\t")]
+    [Arguments("--- # note")]
+    [Arguments("---\t# note: '")]
+    [Arguments("--- \t #")]
+    [Arguments("# note")]
+    [Arguments("")]
+    public async Task AHookThatStartsWithASeparatorOrAComment_IsRead(string firstLine)
+    {
+        var readingHook = Hook(firstLine + "\n" + PodReadingTheSecret);
+
+        await Assert.That(SecretViolations(Release(Secret, readingHook))).IsEmpty();
+        await Assert.That(SecretViolations(Release(ConfigMap, readingHook))).IsNotEmpty();
+    }
+
     [Test]
     [MethodDataSource(nameof(ForeignSeparators))]
     public async Task AnAgentHostManifestWithAForeignSeparator_IsRefused(string separator)
