@@ -75,7 +75,7 @@ the `WorkloadReconciler` over the `helm` CLI.
 - `Reconcilers/WorkloadReconciler` — the orchestrator:
   1. Checks the Helm repository URL against the workload allow-list
      (AB#10274 piece C, see below) before anything else of the workload
-     reaches the cluster. Then, for a workload with `ReceivesClusterSecrets`, the value keys of its own
+     reaches the cluster. Then, for a workload that gets cluster secrets, the value keys of its own
      `ValuesYaml` and ValueOverrides against `WorkloadTenantValueKeys` (see
      [Value Keys of a Workload with Cluster Secrets](#value-keys-of-a-workload-with-cluster-secrets)).
   2. `EnsureRepoAsync` registers the chart repository (alias derived
