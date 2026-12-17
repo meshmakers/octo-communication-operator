@@ -74,6 +74,12 @@ public static class WorkloadTenantValueKeys
             }
 
             var keyPath = valueOverride.Path.Trim();
+            if (!IsSingleLine(keyPath))
+            {
+                violations.Add($"A ValueOverride key is not a single line of at most {MaximumValueLength} characters");
+                continue;
+            }
+
             if (valueOverride.IsSecret && keyPath != ServiceAccountClientSecretKey)
             {
                 violations.Add($"ValueOverride key '{keyPath}' is secret-flagged");
@@ -193,7 +199,7 @@ public static class WorkloadTenantValueKeys
             switch (document.RootNode)
             {
                 case YamlMappingNode rootMapping:
-                    CollectLeaves(rootMapping, string.Empty, leaves);
+                    CollectLeaves(rootMapping, string.Empty, leaves, violations);
                     break;
                 case YamlScalarNode { Value: null or "" or "~" or "null" }:
                     break;
@@ -287,16 +293,24 @@ public static class WorkloadTenantValueKeys
         }
     }
 
-    private static void CollectLeaves(YamlMappingNode mapping, string parentPath, List<(string, YamlNode)> leaves)
+    private static void CollectLeaves(YamlMappingNode mapping, string parentPath, List<(string, YamlNode)> leaves,
+        List<string> violations)
     {
         foreach (var (keyNode, valueNode) in mapping.Children)
         {
             var key = keyNode is YamlScalarNode scalarKey ? scalarKey.Value ?? string.Empty : keyNode.ToString();
+            if (!IsSingleLine(key))
+            {
+                var place = parentPath.Length == 0 ? "at the top level" : $"below '{parentPath}'";
+                violations.Add($"ValuesYaml has a key {place} that is not a single line of at most {MaximumValueLength} characters");
+                continue;
+            }
+
             var keyPath = parentPath.Length == 0 ? key : $"{parentPath}.{key}";
             var isScalarKey = ScalarKeys.ContainsKey(keyPath);
             if (!isScalarKey && valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
             {
-                CollectLeaves(childMapping, keyPath, leaves);
+                CollectLeaves(childMapping, keyPath, leaves, violations);
             }
             else
             {
