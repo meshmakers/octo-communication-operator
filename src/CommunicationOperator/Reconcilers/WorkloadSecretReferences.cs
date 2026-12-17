@@ -94,37 +94,27 @@ public static class WorkloadSecretReferences
     private static List<YamlNode> Documents(string manifest, string label, List<string> violations)
     {
         var roots = new List<YamlNode>();
-        if (string.IsNullOrWhiteSpace(manifest))
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
         {
-            return roots;
+            violations.Add($"{label} {documents.Problem}");
         }
 
-        var stream = new YamlStream();
-        try
+        foreach (var root in documents.Roots)
         {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            violations.Add($"{label} cannot be read as YAML");
-            return roots;
-        }
-
-        foreach (var document in stream.Documents)
-        {
-            if (!WorkloadAllowList.IsPlainTree(document.RootNode))
+            if (!WorkloadAllowList.IsPlainTree(root))
             {
                 violations.Add($"{label} holds a document that is no plain tree (merge key, tag, repeated key or too large)");
                 continue;
             }
 
-            if (HasUntypedListItem(document.RootNode))
+            if (HasUntypedListItem(root))
             {
                 violations.Add($"{label} holds a list item without its own apiVersion and kind");
                 continue;
             }
 
-            roots.Add(document.RootNode);
+            roots.Add(root);
         }
 
         return roots;
