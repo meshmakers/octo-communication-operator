@@ -36,12 +36,43 @@ internal class WorkloadLiveServiceAccountsTests
     }
 
     [Test]
-    public async Task AForeignLiveAccountOfAListItem_IsRefused()
+    [Arguments("v1", "List")]
+    [Arguments("apps/v1", "DeploymentList")]
+    [Arguments("v1", "ConfigMap")]
+    [Arguments("apps/v1", "Deployment")]
+    public async Task AForeignLiveAccountOfAnItem_IsRefusedWhateverTheKindOfTheList(string apiVersion, string listKind)
     {
-        const string list = "apiVersion: v1\nkind: List\nitems:\n  - apiVersion: apps/v1\n    kind: Deployment\n" +
-                            "    metadata:\n      name: app\n    spec:\n      template:\n        spec:\n          containers: []\n";
+        var list = ListOf(apiVersion, listKind, Item(string.Empty));
 
-        await Assert.That(await Violations(list, "Deployment", "former-account")).IsNotEmpty();
+        await Assert.That((await Violations(list, "Deployment", "former-account")).Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AForeignLiveAccountOfANestedItem_IsRefused()
+    {
+        const string innerList = "apiVersion: v1\nkind: ConfigMap\nitems:\n";
+        var list = ListOf("v1", "List", innerList + Indented(Item(string.Empty), "    "));
+
+        await Assert.That((await Violations(list, "Deployment", "former-account")).Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AnItemWithAnExplicitAccount_Passes()
+    {
+        var list = ListOf("v1", "ConfigMap", Item("      serviceAccountName: default\n"));
+
+        await Assert.That(await Violations(list, "Deployment", "former-account")).IsEmpty();
+    }
+
+    private static string Item(string podSpecLines) => Workload("Deployment", podSpecLines);
+
+    private static string ListOf(string apiVersion, string listKind, string item) =>
+        $"apiVersion: {apiVersion}\nkind: {listKind}\nmetadata:\n  name: list\nitems:\n" + Indented(item, "    ");
+
+    private static string Indented(string item, string indentation)
+    {
+        var lines = item.TrimEnd('\n').Split('\n').Select(line => indentation + line);
+        return "  - " + string.Join('\n', lines)[indentation.Length..] + "\n";
     }
 
     [Test]

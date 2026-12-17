@@ -594,7 +594,16 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 var skipCrds = !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
                     allowList);
-                JudgeChartCrds(await _helm.ShowCrdsAsync(chartArchive, deployToken), skipCrds, workload, release);
+                var crdFiles = await _helm.ShowCrdsAsync(chartArchive, deployToken);
+                var onlySubChartsShipCrds = !string.IsNullOrWhiteSpace(crdFiles) &&
+                                            rendered is not { CrdFileNames.Count: > 0 };
+                if (skipCrds && onlySubChartsShipCrds)
+                {
+                    ApplyAllowList([WorkloadAllowList.SubChartCrdsViolation(workload.ChartName)], allowList, workload,
+                        release);
+                }
+
+                JudgeChartCrds(crdFiles, skipCrds, workload, release);
 
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a

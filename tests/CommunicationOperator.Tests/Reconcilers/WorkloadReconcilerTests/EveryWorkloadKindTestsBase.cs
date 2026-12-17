@@ -22,6 +22,8 @@ internal abstract class EveryWorkloadKindTestsBase : WorkloadReconcilerTestsBase
         from text in texts
         select (Func<(WorkloadTypeDto, WorkloadAllowListMode, string)>)(() => (workloadKind, mode, text));
 
+    protected static IEnumerable<WorkloadTypeDto> EveryKind() => WorkloadKinds;
+
     protected static string Deployment(string podSpecLines) =>
         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n" + podSpecLines +
         "      containers:\n        - name: app\n          image: docker.io/meshmakers/app:1\n          env:\n" +
@@ -45,7 +47,7 @@ internal abstract class EveryWorkloadKindTestsBase : WorkloadReconcilerTestsBase
             [new WorkloadAllowListChartOptions { RepositoryUrl = RepositoryUrl, ChartName = ChartOf(workloadKind) }];
 
     protected Task Deploy(WorkloadTypeDto workloadKind, WorkloadAllowListMode mode, string manifest,
-        WorkloadReconciler? reconciler = null)
+        WorkloadReconciler? reconciler = null, IReadOnlyList<string>? ownCrdFiles = null)
     {
         AllowList.Mode = mode;
         AllowList.HelmRepositories = [RepositoryUrl];
@@ -54,7 +56,7 @@ internal abstract class EveryWorkloadKindTestsBase : WorkloadReconcilerTestsBase
         Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
                 Arg.Any<CancellationToken>())
-            .Returns(new HelmRenderedRelease("1.0.0", manifest, []));
+            .Returns(new HelmRenderedRelease("1.0.0", manifest, [], ownCrdFiles));
         var isAgentHost = workloadKind == WorkloadTypeDto.AgentHost;
         var workload = new WorkloadDeployedDto
         {

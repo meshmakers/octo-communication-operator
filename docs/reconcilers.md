@@ -551,7 +551,8 @@ and with the accounts of the other releases.
 
 | What the release renders | Accepted | Refused |
 |---|---|---|
-| `serviceAccountName` or the deprecated `serviceAccount` of a pod spec, or as a text in any other mapping, for example of a custom resource (both keys are judged) | absent, null, empty, `default`, or a ServiceAccount the release manifest renders | any other name, and a value that is no text |
+| `serviceAccountName` or the deprecated `serviceAccount` of a pod spec (both keys are judged) | absent, null, empty, `default`, or a ServiceAccount the release manifest renders | any other name, and a value that is no text |
+| the same two keys in any other mapping, for example of a custom resource | the same, and a map or a list, which is read as the definition of a field and not as a name | any other name |
 | a Secret of `type: kubernetes.io/service-account-token` | its `kubernetes.io/service-account.name` is a ServiceAccount the release manifest renders, in the release namespace | any other account (`default` included), no account, another namespace |
 | a `Deployment`, `StatefulSet` or `ReplicaSet` without a `serviceAccountName` | its live object names no account, `default`, or a ServiceAccount the release manifest renders | its live object names any other account |
 | a ServiceAccount in a hook | never | always: helm deletes and recreates an existing object of a hook's name |
@@ -566,7 +567,8 @@ an object it does not own, and the operator does not ask it to.
 
 **Live account.** The API server copies `serviceAccountName` into the deprecated `serviceAccount`, and helm does not own
 the copy. A release that only leaves the name out therefore does not take the account away from a running workload.
-`WorkloadLiveServiceAccounts` reads the live object of each such template and refuses the deploy until the chart renders
+`WorkloadLiveServiceAccounts` reads the live object of each such template, also of one that is an item of another
+object's `items` (whatever the kind of that object), and refuses the deploy until the chart renders
 an explicit `serviceAccountName: default` or an account of the release. `DaemonSet`, `Job` and `CronJob` are not read:
 the operator's role grants nothing on them, so a workload chart cannot install them.
 
@@ -582,9 +584,24 @@ developer's cluster-admin kubeconfig) does not have this protection.
 render `serviceAccountName: default`. Naming none is enough only for a workload that never ran under another account. A chart set to `serviceAccount.create: false` with the name of an account from outside its release is refused.
 The rule came with no transition period: such a workload keeps its running revision and fails its next deploy.
 
+**Rollout.** The check runs when a workload is deployed, not when the operator starts.
+
+- The operator needs the chart that gives it a ServiceAccount of its own (`octo-helm-core`, chart
+  `octo-mesh-communication-operator`). With an older chart the rights of the operator are bound to `default`, the one
+  account this check accepts without the release rendering it.
+- An unchanged workload that is already deployed, and one that is only scaled, is not judged again until its next deploy.
+  Redeploy every workload once after the rollout.
+- Before the rollout, list the running workloads and their accounts. One that names an account from outside its release
+  keeps running, but its next deploy is refused:
+  `kubectl get deployments,statefulsets -n <namespace> -o custom-columns=KIND:.kind,NAME:.metadata.name,ACCOUNT:.spec.template.spec.serviceAccountName`
+- A chart that is not on `ClusterScopedCharts` no longer gets its `crds/` files in `Audit` either, see
+  [Files under crds/](#files-under-crds).
+
 **Not covered.** The check judges what the dry run rendered, and the install renders the chart again. A chart whose
 output differs between the two, because a `lookup` result changes in between or because it uses `rand*`, `now` or
-`uuidv4`, can install an account this check did not see. The same holds for the Secret references above.
+`uuidv4`, can install an account this check did not see. A changed `lookup` result is no rare accident: the operator
+itself writes the workload's Secret between the dry run and the install, so a chart that looks it up renders something
+else by design. The same holds for the Secret references above.
 
 Tests: `WorkloadServiceAccountsTests.cs`, `WorkloadLiveServiceAccountsTests.cs`,
 `WorkloadReconcilerTests/ServiceAccountTests.cs`, `Services/PodTemplateServiceAccountTests.cs`.
@@ -598,10 +615,12 @@ checks of the ServiceAccounts and of the Secret references judge the manifest an
 
 | Chart | `crds/` files of the chart and its sub-charts |
 |---|---|
-| not on `ClusterScopedCharts` | never installed (`--skip-crds`); when there are any, a Warning names the chart |
+| not on `ClusterScopedCharts`, `Enforce` | the deploy is refused with `WorkloadAllowList:ClusterScopedCharts` before anything is written |
+| not on `ClusterScopedCharts`, `Audit` | never installed (`--skip-crds`); one Warning names the chart, another says that `Enforce` would refuse it |
 | on `ClusterScopedCharts` | installed, and every object must be a `CustomResourceDefinition` of `apiextensions.k8s.io` |
 
-`helm show crds` on the downloaded archive lists the files, sub-charts included. `WorkloadChartCrds` refuses any other
+`helm show crds` on the downloaded archive lists the files, sub-charts included; the dry run names only those of the
+chart itself. A chart that ships them only in a sub-chart is treated like one that ships them itself. `WorkloadChartCrds` refuses any other
 object, a list, a document that is no plain tree and a document separator with text behind it (Kubernetes and YAML read
 it differently), with `WorkloadChartCrdsException`, before the operator Secret is written and before the install. A
 third-party chart that needs its CRDs goes on `ClusterScopedCharts`, also while the cluster runs in `Audit`.
@@ -624,7 +643,7 @@ by these checks, in `Reconcilers/WorkloadAllowList.cs`:
 | `WorkloadAllowList:HelmRepositories` | The workload's repository URL, normalised like the controller (scheme and host lower case, default port and trailing slash dropped; user info, query or fragment never match). | Before the secret, `helm repo add` and every helm run. |
 | `WorkloadAllowList:ImageRegistries` | Every value of a key `image` in every object of the manifest and of every hook (containers, initContainers, ephemeralContainers, CronJob and Job templates, custom resources), and image volumes (`image.reference`). By Docker's reference rules: no registry means `docker.io`, one segment means `docker.io/library/…`, a first segment with a dot, a port, `localhost` or an upper-case letter is the registry; matching on segment boundaries. A reference that is no valid reference is refused. ConfigMaps and Secrets carry no pod specs and are skipped. | After the dry run, before the real install. |
 | `WorkloadAllowList:TargetNamespace` | No `metadata.namespace` other than the workload's namespace. | Same. |
-| `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The chart's own `crds/` files (from `chart.files` of the dry run) count as cluster-scoped objects too, and an unlisted chart is installed with `--skip-crds` in every mode, see [Files under crds/](#files-under-crds). | Same. |
+| `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The `crds/` files of the chart (from `chart.files` of the dry run) and of its sub-charts (from `helm show crds`) count as cluster-scoped objects too, and an unlisted chart is installed with `--skip-crds` in every mode, see [Files under crds/](#files-under-crds). | Same. |
 | `WorkloadAllowList:RenderedManifest` | The release the dry run printed (helm leaves out an empty manifest and empty hooks: that is an empty release; output that is no release at all fails the deploy in every mode, as any failed dry run does); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
 
 Hooks whose every event is a test event (`test`, `test-success`, `test-failure`) are not checked: they run only on

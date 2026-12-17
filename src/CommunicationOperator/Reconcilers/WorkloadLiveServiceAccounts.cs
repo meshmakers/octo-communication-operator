@@ -30,7 +30,7 @@ public static class WorkloadLiveServiceAccounts
 
         var manifestRoots = Documents(rendered.Manifest, "the rendered manifest", violations);
         var renderedAccounts = WorkloadServiceAccounts.RenderedAccounts(manifestRoots, releaseNamespace);
-        foreach (var (kind, name) in manifestRoots.SelectMany(KubernetesObjects).Where(NamesNoAccount)
+        foreach (var (kind, name) in manifestRoots.SelectMany(CreatedObjects).Where(NamesNoAccount)
                      .Select(KindAndName).Where(workload => workload.Name.Length > 0))
         {
             var liveAccount = await readLiveAccountAsync(releaseNamespace, kind, name, cancellationToken);
@@ -43,6 +43,17 @@ public static class WorkloadLiveServiceAccounts
         }
 
         return violations;
+    }
+
+    /// <summary>Any object with an <c>items</c> list, whatever its kind, stands for its items.</summary>
+    private static IEnumerable<YamlMappingNode> CreatedObjects(YamlNode root)
+    {
+        if (root is not YamlMappingNode mapping)
+        {
+            return [];
+        }
+
+        return Child(mapping, "items") is YamlSequenceNode items ? items.Children.SelectMany(CreatedObjects) : [mapping];
     }
 
     private static bool NamesNoAccount(YamlMappingNode workload)
