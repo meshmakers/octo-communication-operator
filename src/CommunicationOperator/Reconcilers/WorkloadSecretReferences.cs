@@ -15,10 +15,12 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     do not count, and a hook may render a Secret only under exactly its release name: helm replaces an existing
 ///     object of a hook's name, and a longer name may be another release's (a tenant id may start with this release
 ///     name) or this release's operator Secret. A manifest Secret counts only as a v1 Secret of the release namespace, and the manifest may not render a Secret named like another release's operator Secret (<c>*-octo-secrets</c>). Image pull secrets give the pod nothing to
-///     read and are not judged.
+///     read and are not judged. An object that carries a pod must be in the release namespace, because its names are
+///     looked up there, and every list item names its own apiVersion and kind: Kubernetes takes a missing one from the list.
 /// </summary>
 public static class WorkloadSecretReferences
 {
+    private static readonly string[] YamlNullTexts = ["~", "null", "Null", "NULL"];
     private static readonly string[] ContainerListKeys = ["containers", "initContainers", "ephemeralContainers"];
 
     /// <summary>Each reference to a Secret outside the release, by Secret name; empty when none.</summary>
@@ -62,6 +64,11 @@ public static class WorkloadSecretReferences
 
         foreach (var root in manifestRoots.Concat(hookRoots))
         {
+            if (Mappings(root).Any(mapping => IsPodCarrierOutside(mapping, releaseNamespace)))
+            {
+                violations.Add("an object that carries a pod is outside the release namespace");
+            }
+
             foreach (var podSpec in PodSpecs(root))
             {
                 foreach (var secretName in ReferencedSecretNames(podSpec).Where(name => !allowedSecretNames.Contains(name)))
@@ -101,10 +108,43 @@ public static class WorkloadSecretReferences
                 continue;
             }
 
+            if (HasUntypedListItem(document.RootNode))
+            {
+                violations.Add($"{label} holds a list item without its own apiVersion and kind");
+                continue;
+            }
+
             roots.Add(document.RootNode);
         }
 
         return roots;
+    }
+
+    private static bool HasUntypedListItem(YamlNode node)
+    {
+        if (node is not YamlMappingNode objectMapping || Child(objectMapping, "items") is not YamlSequenceNode items)
+        {
+            return false;
+        }
+
+        return items.Children.Any(item => !IsTyped(item) || HasUntypedListItem(item));
+    }
+
+    private static bool IsTyped(YamlNode node) =>
+        node is YamlMappingNode mapping && HasText(mapping, "apiVersion") && HasText(mapping, "kind");
+
+    private static bool HasText(YamlMappingNode mapping, string key) =>
+        Scalar(mapping, key) is { } text && !string.IsNullOrWhiteSpace(text) && !YamlNullTexts.Contains(text);
+
+    private static bool IsPodCarrierOutside(YamlMappingNode mapping, string releaseNamespace)
+    {
+        if (Child(mapping, "metadata") is not YamlMappingNode metadata || Child(metadata, "namespace") is not { } namespaceNode)
+        {
+            return false;
+        }
+
+        var namespaceText = (namespaceNode as YamlScalarNode)?.Value;
+        return namespaceText != string.Empty && namespaceText != releaseNamespace && PodSpecs(mapping).Any();
     }
 
     private static void CollectRenderedSecretNames(YamlNode node, string releaseNamespace, HashSet<string> secretNames)

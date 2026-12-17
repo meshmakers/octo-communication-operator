@@ -571,7 +571,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // propagates without manual intervention. When no secret-flagged overrides exist, ensure any
                 // leftover secret from a previous deploy is removed. Cluster secrets go into a Secret of a new
                 // name instead, because the installed release, which nobody judged, can name the fixed one.
-                var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release, workload.WorkloadRtId,
+                var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release,
+                    new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
                     secretName, deployToken);
                 await ReconcileSecretAsync(ns, release, secretName, workload, ownerReference, deployToken);
 
@@ -606,7 +607,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     }
                     catch (HelmException) when (usesRandomSecretName)
                     {
-                        await _secretCleanup.RemoveFailedAsync(ns, release, workload.WorkloadRtId, secretName);
+                        await _secretCleanup.RemoveFailedAsync(ns, release,
+                            new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId), secretName);
                         throw;
                     }
 
@@ -819,7 +821,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "Agent host Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
             workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
@@ -1311,7 +1313,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         await _helm.UninstallAsync(release, ns, cancellationToken);
 
-        var secretNames = await _secretCleanup.FindEarlierAsync(ns, release, workload.WorkloadRtId,
+        var secretNames = await _secretCleanup.FindEarlierAsync(ns, release,
+            new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
             currentSecretName: null, cancellationToken);
         await _secretCleanup.RemoveAsync(ns, release, secretNames,
             $"Release '{release}' is uninstalled, but an operator Secret of it could not be removed", cancellationToken);
@@ -1355,9 +1358,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         V1OwnerReference? ownerReference, CancellationToken cancellationToken)
     {
         var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
+        var owner = new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId);
 
         var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
-        if (existingSecret is not null && !IsOperatorSecretOf(existingSecret, workload.WorkloadRtId))
+        if (existingSecret is not null && !owner.Owns(existingSecret.Metadata))
         {
             _logger.LogError(
                 "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload '{WorkloadName}' (rtId {WorkloadRtId}); deploy refused",
@@ -1396,12 +1400,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             {
                 Name = secretName,
                 NamespaceProperty = ns,
-                Labels = new Dictionary<string, string>
+                Labels = new Dictionary<string, string>(owner.Labels)
                 {
-                    ["octo-mesh.meshmakers.io/tenant"] = SanitizeLabelValue(workload.TenantId),
                     ["octo-mesh.meshmakers.io/deployment-site-rt-id"] = workload.DeploymentSiteRtId,
-                    [WorkloadRtIdLabel] = workload.WorkloadRtId,
-                    [ManagedByLabel] = OperatorManagerName,
                 },
                 Annotations = new Dictionary<string, string>
                 {
@@ -1775,19 +1776,6 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         K8sNaming.DnsName(K8sNaming.DefaultDnsNameMaxLength, tenantId, workloadRtId);
 
     internal static string SecretName(string release) => OperatorSecretName.Fixed(release);
-
-    internal const string ManagedByLabel = "octo-mesh.meshmakers.io/managed-by";
-    internal const string OperatorManagerName = "communication-operator";
-    internal const string WorkloadRtIdLabel = "octo-mesh.meshmakers.io/workload-rt-id";
-
-    internal static bool IsOperatorSecretOf(V1Secret secret, string workloadRtId)
-    {
-        var labels = secret.Metadata?.Labels;
-        return labels is not null &&
-               labels.TryGetValue(ManagedByLabel, out var managedBy) && managedBy == OperatorManagerName &&
-               labels.TryGetValue(WorkloadRtIdLabel, out var labelledWorkloadRtId) &&
-               labelledWorkloadRtId == workloadRtId;
-    }
 
     /// <summary>
     /// Coerces an arbitrary string into a valid Kubernetes label value.

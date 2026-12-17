@@ -180,7 +180,7 @@ internal class WorkloadSecretReferencesTests
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, secretDocument), ReleaseName,
             OwnOperatorSecret, ReleaseNamespace);
 
-        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations.Count(text => text.Contains("does not render"))).IsEqualTo(1);
     }
 
     [Test]
@@ -265,6 +265,68 @@ internal class WorkloadSecretReferencesTests
             Release("      containers:\n        - name: app\n", secretDocument), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
+    }
+
+    private static async Task AssertOneViolationInManifestAndHook(string document, string expectedText)
+    {
+        var podSpecYaml = "      containers:\n        - name: app\n";
+        var hook = new HelmRenderedHook("templates/a.yaml", document, ["pre-install"]);
+
+        var manifestViolations = WorkloadSecretReferences.Violations(
+            Release(podSpecYaml, "\n---\n" + document), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
+        var hookViolations = WorkloadSecretReferences.Violations(
+            Release(podSpecYaml, hooks: [hook]), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
+
+        await Assert.That(manifestViolations.Count).IsEqualTo(1);
+        await Assert.That(manifestViolations[0]).Contains(expectedText);
+        await Assert.That(hookViolations.Count).IsEqualTo(1);
+        await Assert.That(hookViolations[0]).Contains(expectedText);
+    }
+
+    [Test]
+    [Arguments("apiVersion: v1\nkind: SecretList\nitems:\n  - metadata:\n      name: t1-other-octo-secrets\n")]
+    [Arguments("apiVersion: v1\nkind: Secret\nitems:\n  - metadata:\n      name: t1-other-octo-secrets\n")]
+    [Arguments("apiVersion: v1\nkind: ConfigMapList\nitems:\n  - apiVersion: v1\n    metadata:\n      name: a\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - kind: ConfigMap\n    metadata:\n      name: a\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: \"\"\n    metadata:\n      name: a\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - a\n")]
+    [Arguments("apiVersion: v1\nkind: ConfigMapList\nitems:\n  - apiVersion: v1\n    kind: ~\n    metadata:\n      name: a\n")]
+    [Arguments("apiVersion: v1\nkind: SecretList\nitems:\n  - apiVersion: v1\n    kind: null\n    metadata:\n      name: t1-other-octo-secrets\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: SecretList\n    items:\n      - metadata:\n          name: t1-other-octo-secrets\n")]
+    public async Task AListItemWithoutItsOwnApiVersionAndKind_IsRefused(string document) =>
+        await AssertOneViolationInManifestAndHook(document, "list item without its own apiVersion and kind");
+
+    [Test]
+    public async Task ItemsBelowAPodSpec_AreNoListItems()
+    {
+        var podSpecYaml = "      containers:\n        - name: app\n      volumes:\n        - name: v\n          configMap:\n" +
+                          "            name: app\n            items:\n              - key: a\n                path: a\n";
+
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, OwnOperatorSecret,
+            ReleaseNamespace);
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\n  namespace: other\nspec:\n  template:\n    spec:\n      containers:\n        - name: x\n")]
+    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n  namespace: [other]\nspec:\n  containers:\n    - name: x\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Pod\n    metadata:\n      name: x\n      namespace: other\n    spec:\n      containers:\n        - name: x\n")]
+    [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: List\n    items:\n      - apiVersion: v1\n        kind: Pod\n        metadata:\n          name: x\n          namespace: other\n        spec:\n          containers:\n            - name: x\n")]
+    [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: x\n  namespace: other\nspec:\n  pod:\n    volumes: []\n")]
+    public async Task APodOutsideTheReleaseNamespace_IsRefused(string document) =>
+        await AssertOneViolationInManifestAndHook(document, "outside the release namespace");
+
+    [Test]
+    [Arguments("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\n  namespace: octo\nspec:\n  template:\n    spec:\n      containers:\n        - name: x\n")]
+    [Arguments("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: other\n")]
+    public async Task APodInTheReleaseNamespaceOrAnObjectWithoutAPod_IsNotRefusedHere(string document)
+    {
+        var violations = WorkloadSecretReferences.Violations(
+            Release("      containers:\n        - name: app\n", "\n---\n" + document), ReleaseName, OwnOperatorSecret,
+            ReleaseNamespace);
+
+        await Assert.That(violations).IsEmpty();
     }
 
     [Test]

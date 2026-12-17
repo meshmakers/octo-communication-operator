@@ -20,17 +20,17 @@ internal sealed class OperatorSecretCleanup(IDeploymentSiteKubernetesGateway gat
     ///     The operator Secrets of the release other than <paramref name="currentSecretName" />. Read before the current
     ///     one is written, so a Secret an overlapping deploy writes later is never among them.
     /// </summary>
-    public async Task<IReadOnlyList<string>> FindEarlierAsync(string @namespace, string release, string workloadRtId,
+    public async Task<IReadOnlyList<string>> FindEarlierAsync(string @namespace, string release, OperatorSecretOwner owner,
         string? currentSecretName, CancellationToken cancellationToken)
     {
         try
         {
-            var earlierNames = (await ListRandomNamesAsync(@namespace, release, OperatorLabelSelector(workloadRtId),
+            var earlierNames = (await ListRandomNamesAsync(@namespace, release, owner, owner.LabelSelector,
                 cancellationToken)).ToList();
             earlierNames.Remove(currentSecretName ?? string.Empty);
             var fixedName = OperatorSecretName.Fixed(release);
             if (fixedName != currentSecretName &&
-                await IsFixedSecretOfTheWorkloadAsync(@namespace, fixedName, workloadRtId, cancellationToken))
+                await IsFixedSecretOfTheWorkloadAsync(@namespace, fixedName, owner, cancellationToken))
             {
                 earlierNames.Add(fixedName);
             }
@@ -76,15 +76,16 @@ internal sealed class OperatorSecretCleanup(IDeploymentSiteKubernetesGateway gat
     ///     Marks the Secret of a failed deploy and removes every marked one nothing live names. Never throws: the error
     ///     of the deploy is what has to be reported, and the next deploy tries again.
     /// </summary>
-    public async Task RemoveFailedAsync(string @namespace, string release, string workloadRtId, string failedSecretName)
+    public async Task RemoveFailedAsync(string @namespace, string release, OperatorSecretOwner owner,
+        string failedSecretName)
     {
         using var timeout = new CancellationTokenSource(FailedDeployCleanupTimeout);
         try
         {
             await gateway.SetSecretLabelAsync(@namespace, failedSecretName, FailedDeployLabel, FailedDeployValue,
                 timeout.Token);
-            var failedSelector = $"{OperatorLabelSelector(workloadRtId)},{FailedDeployLabel}={FailedDeployValue}";
-            var failedNames = await ListRandomNamesAsync(@namespace, release, failedSelector, timeout.Token);
+            var failedSelector = $"{owner.LabelSelector},{FailedDeployLabel}={FailedDeployValue}";
+            var failedNames = await ListRandomNamesAsync(@namespace, release, owner, failedSelector, timeout.Token);
             var namesInUse = await gateway.GetSecretNamesInUseAsync(@namespace, failedNames, timeout.Token);
             foreach (var unusedName in failedNames.Where(name => !namesInUse.Contains(name)))
             {
@@ -103,8 +104,8 @@ internal sealed class OperatorSecretCleanup(IDeploymentSiteKubernetesGateway gat
     public static OperatorSecretException Redacted(string failureText, Exception cause) =>
         new($"{failureText}: {OperatorSecretName.Redact(cause.Message)}");
 
-    private async Task<bool> IsFixedSecretOfTheWorkloadAsync(string @namespace, string fixedName, string workloadRtId,
-        CancellationToken cancellationToken)
+    private async Task<bool> IsFixedSecretOfTheWorkloadAsync(string @namespace, string fixedName,
+        OperatorSecretOwner owner, CancellationToken cancellationToken)
     {
         var fixedSecret = await gateway.ReadSecretAsync(@namespace, fixedName, cancellationToken);
         if (fixedSecret is null)
@@ -112,22 +113,23 @@ internal sealed class OperatorSecretCleanup(IDeploymentSiteKubernetesGateway gat
             return false;
         }
 
-        var isOfTheWorkload = WorkloadReconciler.IsOperatorSecretOf(fixedSecret, workloadRtId);
+        var isOfTheWorkload = owner.Owns(fixedSecret.Metadata);
         if (!isOfTheWorkload)
         {
             logger.LogWarning(
-                "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload rtId {WorkloadRtId}; left in place",
-                fixedName, @namespace, workloadRtId);
+                "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload rtId {WorkloadRtId} of tenant '{TenantId}'; left in place",
+                fixedName, @namespace, owner.WorkloadRtId, owner.TenantId);
         }
 
         return isOfTheWorkload;
     }
 
     private async Task<IReadOnlyList<string>> ListRandomNamesAsync(string @namespace, string release,
-        string labelSelector, CancellationToken cancellationToken)
+        OperatorSecretOwner owner, string labelSelector, CancellationToken cancellationToken)
     {
         var secrets = await gateway.ListSecretMetadataAsync(@namespace, labelSelector, cancellationToken);
-        return secrets.Select(metadata => metadata.Name)
+        return secrets.Where(owner.Owns)
+            .Select(metadata => metadata.Name)
             .Where(name => OperatorSecretName.IsRandomOf(release, name))
             .ToArray();
     }
@@ -143,8 +145,4 @@ internal sealed class OperatorSecretCleanup(IDeploymentSiteKubernetesGateway gat
             logger.LogDebug("An operator Secret in namespace '{Namespace}' was removed already", @namespace);
         }
     }
-
-    private static string OperatorLabelSelector(string workloadRtId) =>
-        $"{WorkloadReconciler.ManagedByLabel}={WorkloadReconciler.OperatorManagerName}," +
-        $"{WorkloadReconciler.WorkloadRtIdLabel}={workloadRtId}";
 }

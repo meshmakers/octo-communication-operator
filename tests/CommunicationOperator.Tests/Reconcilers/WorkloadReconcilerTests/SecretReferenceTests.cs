@@ -1,6 +1,9 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
+using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
+using Meshmakers.Octo.Communication.Operator.Tests.Common;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadReconcilerTests;
@@ -34,7 +37,9 @@ internal class SecretReferenceTests : WorkloadReconcilerTestsBase
                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n" +
                 "      containers:\n        - name: app\n          image: meshmakers/app:1\n          env:\n" +
                 "            - name: DB\n              valueFrom:\n                secretKeyRef:\n" +
-                $"                  name: {secretName}\n                  key: databaseAdmin\n",
+                $"                  name: {secretName}\n                  key: databaseAdmin\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                McpServerAllowListEnvironmentEntry(),
                 []));
 
     [Test]
@@ -52,6 +57,61 @@ internal class SecretReferenceTests : WorkloadReconcilerTestsBase
         await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
             default!, default, default, default);
     }
+
+    private static WorkloadDeployedDto AdapterDto(WorkloadTypeDto workloadType, bool receivesClusterSecrets) => new()
+    {
+        TenantId = TenantId,
+        DeploymentSiteRtId = DeploymentSiteRtId,
+        WorkloadRtId = WorkloadRtId,
+        WorkloadName = WorkloadName,
+        WorkloadType = workloadType,
+        RepositoryUrl = "https://meshmakers.github.io/charts",
+        ChartName = workloadType == WorkloadTypeDto.AgentHost ? "octo-mesh-agent-host" : "octo-mesh-adapter",
+        ChartVersion = "1.0.0",
+        ReceivesClusterSecrets = receivesClusterSecrets,
+        ValuesYaml = string.Empty,
+        Values = [new ValueOverrideDto { Path = "secrets.serviceAccountClientSecret", Value = "s", IsSecret = true }],
+    };
+
+    private async Task AssertRandomSecretIsRefusedWithoutItsName<TRefusal>(WorkloadDeployedDto workload,
+        string referencedRelease) where TRefusal : Exception
+    {
+        var logger = new CapturingLogger<WorkloadReconciler>();
+        var reconciler = new WorkloadReconciler(Helm, Gateway, Diagnostics, ServiceProvider,
+            Microsoft.Extensions.Options.Options.Create(Options),
+            new StaticOptionsMonitor<WorkloadAllowListOptions>(AllowList), logger);
+        var randomSecretName = OperatorSecretName.NewRandom(referencedRelease);
+        var randomPart = randomSecretName[(referencedRelease.Length + 1)..^"-octo-secrets".Length];
+        RenderWithSecretReference(randomSecretName);
+
+        var refusal = await Assert.That(async () => await reconciler.DeployAsync(workload, CancellationToken.None))
+            .Throws<TRefusal>();
+
+        await Assert.That(refusal!.ToString()).Contains(referencedRelease);
+        await Assert.That(refusal.ToString()).DoesNotContain(randomPart);
+        var loggedTexts = logger.Entries.Where(entry => entry.Level > LogLevel.Debug).Select(entry => entry.Message);
+        await Assert.That(loggedTexts.Any(text => text.Contains(randomPart))).IsFalse();
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    [Arguments(true, WorkloadRtId)]
+    [Arguments(false, WorkloadRtId)]
+    [Arguments(true, "65d5c447b420da3fb12381ff")]
+    [Arguments(false, "65d5c447b420da3fb12381ff")]
+    public async Task ARandomSecretOfAnEarlierDeployOrAnotherRelease_IsRefusedWithoutItsName(
+        bool receivesClusterSecrets, string referencedWorkloadRtId) =>
+        await AssertRandomSecretIsRefusedWithoutItsName<WorkloadSecretReferenceException>(
+            AdapterDto(WorkloadTypeDto.Adapter, receivesClusterSecrets),
+            WorkloadReconciler.ReleaseName(TenantId, referencedWorkloadRtId));
+
+    [Test]
+    public async Task ARandomSecretAnAgentHostNames_IsRefusedWithoutItsName() =>
+        await AssertRandomSecretIsRefusedWithoutItsName<AgentHostSecretReferenceException>(
+            AdapterDto(WorkloadTypeDto.AgentHost, false),
+            WorkloadReconciler.ReleaseName(TenantId, "65d5c447b420da3fb12381ff"));
 
     [Test]
     public async Task ItsOwnOperatorSecret_Deploys()
