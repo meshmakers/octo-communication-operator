@@ -91,7 +91,7 @@ public static class WorkloadSecretReferences
     }
 
     internal static List<YamlNode> HookDocuments(HelmRenderedRelease rendered, List<string> violations) =>
-        rendered.Hooks.Where(hook => !hook.IsTestOnly)
+        rendered.DeployedHooks
             .SelectMany(hook => Documents(hook.Manifest, $"hook {hook.Path}", violations))
             .ToList();
 

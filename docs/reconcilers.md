@@ -576,8 +576,9 @@ an object it does not own, and the operator does not ask it to.
 the copy. A release that only leaves the name out therefore does not take the account away from a running workload.
 `WorkloadLiveServiceAccounts` reads the live object of each such template, also of one that is an item of another
 object's `items` (whatever the kind of that object), and refuses the deploy until the chart renders
-an explicit `serviceAccountName: default` or an account of the release. `DaemonSet`, `Job` and `CronJob` are not read:
-the operator's role grants nothing on them, so a workload chart cannot install them.
+an explicit `serviceAccountName: default` or an account of the release. `DaemonSet`, `ReplicationController`, `Job` and
+`CronJob` are not read: the operator's role grants nothing on them, so a workload chart cannot install them, and a read
+would fail every such deploy. An operator with wider rights does not have this protection.
 
 **Projected tokens.** A projected `serviceAccountToken` volume has no account field; it always holds a token of the pod's
 own account. The rule for pod specs therefore covers it.
@@ -595,7 +596,9 @@ The rule came with no transition period: such a workload keeps its running revis
 
 - The operator needs the chart that gives it a ServiceAccount of its own (`octo-helm-core`, chart
   `octo-mesh-communication-operator`). With an older chart the rights of the operator are bound to `default`, the one
-  account this check accepts without the release rendering it.
+  account this check accepts without the release rendering it. The operator asks the API server at startup who it is
+  (`SelfSubjectReview`, at most 10 seconds) and logs one Warning when the answer is `default`, no ServiceAccount (a
+  developer's kubeconfig) or missing (`OperatorServiceAccountStartupCheck`). It starts all the same.
 - An unchanged workload that is already deployed, and one that is only scaled, is not judged again until its next deploy.
   Redeploy every workload once after the rollout.
 - Before the rollout, list the running workloads and their accounts. One that names an account from outside its release
@@ -611,7 +614,8 @@ itself writes the workload's Secret between the dry run and the install, so a ch
 else by design. The same holds for the Secret references above.
 
 Tests: `WorkloadServiceAccountsTests.cs`, `WorkloadLiveServiceAccountsTests.cs`,
-`WorkloadReconcilerTests/ServiceAccountTests.cs`, `Services/PodTemplateServiceAccountTests.cs`.
+`WorkloadReconcilerTests/ServiceAccountTests.cs`, `Services/PodTemplateServiceAccountTests.cs`,
+`Services/OwnServiceAccountTests.cs`, `Services/OperatorServiceAccountStartupCheckTests.cs`.
 
 ## Files under crds/
 
@@ -627,8 +631,15 @@ checks of the ServiceAccounts and of the Secret references judge the manifest an
 | on `ClusterScopedCharts` | installed, and every object must be a `CustomResourceDefinition` of `apiextensions.k8s.io` |
 
 `helm show crds` on the downloaded archive lists the files, sub-charts included; the dry run names only those of the
-chart itself. A chart that ships them only in a sub-chart is treated like one that ships them itself. `WorkloadChartCrds`
-refuses any other object, an object with an `items` key and a text outside the
+chart itself. A chart that ships them only in a sub-chart is treated like one that ships them itself, **also when the
+values switch that sub-chart off** (`condition`, `tags`): `helm show crds` knows no values and lists the files all the
+same, although helm would not install them. So the verdict depends on the chart alone, and a workload that deploys today
+is not refused later because a value switches the sub-chart on. Such a chart goes on `ClusterScopedCharts` or drops the
+sub-chart; the message of the refusal says so.
+
+Helm puts a `---` before each file that does not begin with one, so the text holds one document per object also for files
+without a separator. Measured with helm 4.2.4, the version of the operator image, and 4.3.3 (the same bytes); the tests
+hold the output. `WorkloadChartCrds` refuses any other object, an object with an `items` key and a text outside the
 [readable subset](#reading-rendered-output-like-kubernetes), with `WorkloadChartCrdsException`, before the operator
 Secret is written and before the install. A third-party chart that needs its CRDs goes on `ClusterScopedCharts`, also
 while the cluster runs in `Audit`; definitions written with folded block texts (`>`) or as JSON are refused.
@@ -642,9 +653,10 @@ Tests: `WorkloadChartCrdsTests.cs`, `WorkloadReconcilerTests/ChartCrdsTests.cs`.
 
 Every check of a dry run judges text, and Kubernetes creates objects. `RenderedManifestDocuments` is the one
 place that turns the manifest or a hook into documents, for `WorkloadSecretReferences`, `AgentHostSecretReferences`,
-`WorkloadAllowList`, `WorkloadWriteModeBound` (write mode, type roles mode, read guard) and
-`WorkloadMcpServerAllowListProof`. They read the manifest and every hook except test hooks; the agent host check reads
-test hooks too. All of them look a key up by its text (`RenderedManifestKeys`), so a quoted key counts like a plain one.
+`WorkloadAllowList`, `WorkloadWriteModeBound` (write mode, type roles mode, read guard),
+`WorkloadMcpServerAllowListProof` and the [account rule](#serviceaccounts-of-every-workload) (`WorkloadServiceAccounts`).
+They read the manifest and every hook except test hooks; the agent host check reads test hooks too. `WorkloadChartCrds`
+reads the output of `helm show crds` with it ([files under crds/](#files-under-crds)). All of them look a key up by its text (`RenderedManifestKeys`), so a quoted key counts like a plain one.
 
 **Invariant.** The checks see exactly the objects Kubernetes creates. Helm and Kubernetes read YAML with go-yaml, the
 operator with YAMLDotNet, and the two do not agree on all of YAML. So only the subset below is read, and everything else
@@ -655,9 +667,6 @@ every workload. A new check of rendered output uses this class and never a `Yaml
 and a comment (a line ends with LF or CRLF). Every other line that begins with `---` refuses the text, also `---#` and
 `---` with any other blank, such as U+00A0: Kubernetes keeps such a line as text when it is the first one of a document,
 which a hook can start with. Each part holds at most one document. A part with only comments or `null` creates nothing.
-
-The [account rule](#serviceaccounts-of-every-workload) reads the manifest and every hook except test hooks this way, and
-the check of the [files under crds/](#files-under-crds) reads the output of `helm show crds`.
 
 **Forms inside a document** (`RenderedManifestSubset`). It reads the parser events one by one and checks the raw text of
 each, and every character between two of them has to be a blank, a line end, a comment, a sequence dash or the colon of a
@@ -739,7 +748,7 @@ item without its own apiVersion and kind refuses the release, as in `WorkloadSec
 
 | Setting | Variables that are held to the cluster's value |
 |---|---|
-| The three modes | Every name the adapter binds to the setting: any case, `__` or `:`, with the prefix `OCTO_`, `DOTNET_` or `ASPNETCORE_` or without one. Each has to reach the bound, also next to the exact name, because the order in which .NET applies them is not defined for all of them. Under `Enforce` the exact name has to be there as well. |
+| The three modes | Every name the adapter binds to the setting: any case, `__` or `:`, with the prefix `OCTO_`, `DOTNET_` or `ASPNETCORE_` or without one. Every entry has to reach the bound, also one that a later entry or the exact name overrides: a lower default before a higher override is refused. The operator does not work out which entry wins. (.NET applies the prefixes in a fixed order and `OCTO_` wins; undefined is only the order of names that differ in case.) Under `Enforce` the exact name has to be there as well. |
 | The MCP server list | `OCTO_ADAPTER__MCPSERVERALLOWLIST` in any case, with `__` or `:`. The adapter reads the list from that variable only. |
 
 A variable from `valueFrom` is refused. So is an `envFrom` source that the release renders and that carries one of these
@@ -749,11 +758,16 @@ Known limitations:
 
 - Init containers are not judged. They are helpers that run no engine and carry none of the variables, so a cluster in
   `Enforce`, where every container has to carry the mode, would refuse every chart with one.
+- Only `containers` lists are read. A container under another key, such as the singular `container:` or the `steps` of a
+  custom resource, and a pod template inside a text (an annotation, a ConfigMap, a field that holds YAML or JSON) are not
+  judged.
 - An `envFrom` source the release does not render is unknown to the operator. It is refused where the rules above refuse
   `envFrom` as such (a container without the mode variable; the list on a chart that hosts the MCP nodes), otherwise it
   is not reported.
 - The checks read environment variables only. A setting in `command` or `args` or in a mounted configuration file is not
   judged.
+- So a container that carries the exact variable with a sufficient mode can still run with a lower one, through another
+  name of the setting in an `envFrom` source outside the release, or through `command` or `args`.
 
 Tests: `ModeCheckCoverageTests.cs` (objects and names), `RenderedAdapterChartTests.cs` (the output of `helm template` for
 the octo-mesh-adapter chart).

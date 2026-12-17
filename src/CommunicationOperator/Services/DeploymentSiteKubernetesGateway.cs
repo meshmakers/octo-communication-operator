@@ -177,6 +177,26 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         }
     }
 
+    public async Task<string?> GetOwnServiceAccountAsync(CancellationToken cancellationToken = default)
+    {
+        const string serviceAccountPrefix = "system:serviceaccount:";
+        var question = new V1SelfSubjectReview
+        {
+            ApiVersion = "authentication.k8s.io/v1",
+            Kind = "SelfSubjectReview",
+        };
+        var review = await _kubernetesClient.AuthenticationV1.CreateSelfSubjectReviewAsync(question,
+            cancellationToken: cancellationToken);
+        var userName = review.Status?.UserInfo?.Username;
+        if (userName?.StartsWith(serviceAccountPrefix, StringComparison.Ordinal) != true)
+        {
+            return null;
+        }
+
+        var namespaceAndAccount = userName[serviceAccountPrefix.Length..].Split(':');
+        return namespaceAndAccount.Length == 2 ? namespaceAndAccount[1] : null;
+    }
+
     public async Task<IReadOnlyList<int>> GetDeploymentReplicasByInstanceAsync(string @namespace, string instance,
         CancellationToken cancellationToken = default)
     {

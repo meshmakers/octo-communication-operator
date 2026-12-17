@@ -111,6 +111,23 @@ internal class ChartCrdsTests : EveryWorkloadKindTestsBase
         await InstalledWith(skipCrds: false);
     }
 
+    /// <summary>The verdict depends on the chart, not on the values that switch a sub-chart on.</summary>
+    [Test]
+    public async Task ASwitchedOffSubChart_InEnforce_IsRefusedUnlessTheChartIsListed()
+    {
+        const WorkloadTypeDto workloadKind = WorkloadTypeDto.Application;
+        ChartHoldsCrds(await RenderedChartFile.ReadAsync(RenderedChartFile.CrdFileOfASwitchedOffSubChart));
+
+        var refusal = await Assert.That(async () => await Deploy(workloadKind, WorkloadAllowListMode.Enforce,
+            Deployment(string.Empty), ownCrdFiles: NoOwnCrdFiles)).Throws<WorkloadAllowListException>();
+        await Assert.That(refusal!.Message).Contains("also when the values switch that sub-chart off");
+        await NothingWasWritten();
+
+        ListForClusterScopedObjects(workloadKind);
+        await Deploy(workloadKind, WorkloadAllowListMode.Enforce, Deployment(string.Empty), ownCrdFiles: NoOwnCrdFiles);
+        await InstalledWith(skipCrds: false);
+    }
+
     [Test]
     public async Task DryRunChecksAndInstall_UseTheOneDownloadedArchive()
     {

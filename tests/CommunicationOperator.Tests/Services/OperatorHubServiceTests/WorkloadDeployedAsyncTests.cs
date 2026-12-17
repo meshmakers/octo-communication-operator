@@ -133,6 +133,7 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
 
         var loggedText = string.Join("\n", ServiceLogger.TextsWithExceptions.Select(entry => entry.Text));
         await Assert.That(loggedText).Contains("acme-***-octo-secrets");
+        await Assert.That(loggedText).Contains($"({nameof(InvalidOperationException)})");
         await Assert.That(loggedText).DoesNotContain(randomPart);
     }
 

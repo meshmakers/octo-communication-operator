@@ -1816,8 +1816,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         catch (Exception e)
         {
             _logger.LogWarning(
-                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant: {Reason}",
-                release, OperatorSecretName.Redact(e.ToString()));
+                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant ({ExceptionType}): {Reason}",
+                release, e.GetType().Name, OperatorSecretName.Redact(e.ToString()));
         }
     }
 
