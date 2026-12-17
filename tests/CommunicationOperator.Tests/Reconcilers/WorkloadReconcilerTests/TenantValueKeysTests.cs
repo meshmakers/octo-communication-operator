@@ -218,7 +218,20 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
         RenderAdapter();
         var overrides = new[] { new ValueOverrideDto { Path = path, Value = value } };
 
-        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides),
+            $"ValueOverride value of key '{path}' is not");
+    }
+
+    [Test]
+    public async Task ValueOverrideBelowAListEntryOfAMapKey_StillDeploys()
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = "tolerations[0].key", Value = "dedicated" } };
+
+        await Reconciler.DeployAsync(AdapterDto(true, overrides: overrides), CancellationToken.None);
+
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
     }
 
     [Test]
@@ -257,6 +270,28 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
         var nested = "resources:\n" + string.Join("\n", aliasLevels.Select(level => "  " + level)) + "\n";
 
         await AssertRefusedBeforeAnything(AdapterDto(true, nested), "ValuesYaml");
+    }
+
+    [Test]
+    [Arguments("[", "")]
+    [Arguments("{a: ", "")]
+    [Arguments("- ", "x")]
+    public async Task NestingFarBeyondTheLimit_IsRefusedWithoutBuildingTheTree(string opening, string innermost)
+    {
+        RenderAdapter();
+        const int nestingDepth = 100_000;
+        var nested = "resources:\n  " + string.Concat(Enumerable.Repeat(opening, nestingDepth)) + innermost;
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, nested), "ValuesYaml is deeper than");
+    }
+
+    [Test]
+    public async Task MoreNodesThanTheLimit_AreRefused()
+    {
+        RenderAdapter();
+        var manyEntries = "tolerations: [" + string.Join(", ", Enumerable.Repeat("a", 20_000)) + "]\n";
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, manyEntries), "larger than");
     }
 
     [Test]
