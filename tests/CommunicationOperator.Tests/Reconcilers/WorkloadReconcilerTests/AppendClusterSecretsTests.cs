@@ -574,4 +574,64 @@ internal class AppendClusterSecretsTests
 
         await Assert.That(result.Select(v => v.Path).ToArray()).Contains("secrets.secretEncryption.keys.k1");
     }
+
+    // Agent host: its only identity is the per-workload host client from the controller. Whatever the entity says and
+    // whatever the cluster has configured, it gets no broker password, no data-store credential, no key ring and no
+    // licence or RUM token - only the TLS trust anchor, which carries no authority.
+    private static OperatorOptions EverythingConfigured() => new()
+    {
+        BrokerPassword = "rabbit-pwd",
+        RootCaCertificate = "-----BEGIN CERTIFICATE-----root",
+        IronOcrLicenseKey = "IRONOCR.TEST.KEY",
+        Dash0WebAuthToken = "dash0-token",
+        ClusterSecrets = new ClusterSecretsOptions
+        {
+            MongodbUserPassword = "mongo-user-pwd",
+            MongodbAdminPassword = "mongo-admin-pwd",
+            StreamDataPassword = "crate-pwd",
+            SecretEncryptionKeys = new Dictionary<string, string> { ["k1"] = "key-one" },
+            SecretEncryptionActiveKeyId = "k1",
+            SecretEncryptionLegacyV1Key = "key-one",
+        },
+    };
+
+    [Test]
+    [Arguments("octo-mesh-agent-host")]
+    [Arguments("octo-mesh-adapter")]
+    [Arguments("meshmakers-app")]
+    public async Task AgentHost_ReceivesClusterSecretsTrue_GetsOnlyTheTrustAnchor(string chartName)
+    {
+        var existing = new[]
+        {
+            new ValueOverrideDto { Path = "secrets.hostClientSecret", Value = "host-secret", IsSecret = true },
+        };
+
+        var result = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: true,
+            WorkloadTypeDto.AgentHost, EverythingConfigured(), chartName);
+
+        await Assert.That(result.Select(v => v.Path).ToArray())
+            .IsEquivalentTo(new[] { "secrets.rootCa", "secrets.hostClientSecret" });
+        var values = result.Select(v => v.Value).ToArray();
+        foreach (var forbidden in new[]
+                 {
+                     "rabbit-pwd", "mongo-user-pwd", "mongo-admin-pwd", "crate-pwd", "key-one", "IRONOCR.TEST.KEY",
+                     "dash0-token",
+                 })
+        {
+            await Assert.That(values).DoesNotContain(forbidden);
+        }
+    }
+
+    [Test]
+    public async Task AgentHost_NoTrustAnchor_ReturnsTheRequestUnchanged()
+    {
+        var existing = new[] { new ValueOverrideDto { Path = "image.tag", Value = "v1", IsSecret = false } };
+        var options = EverythingConfigured();
+        options.RootCaCertificate = null;
+
+        var result = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: true,
+            WorkloadTypeDto.AgentHost, options, "octo-mesh-agent-host");
+
+        await Assert.That(result).IsSameReferenceAs(existing);
+    }
 }

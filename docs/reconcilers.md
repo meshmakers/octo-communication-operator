@@ -144,6 +144,76 @@ the `WorkloadReconciler` over the `helm` CLI.
   (`Services/DeploymentSiteService.cs:1145`). Test: `AppendClusterSecretsTests.cs:210`. Exception: none until a
   per-tenant CrateDB user exists.
 
+  **Obligation: an agent host (`WorkloadTypeDto.AgentHost`) gets only the trust anchor** (`secrets.rootCa`, tier 1)
+  and none of the other tiers: no broker password, no licence or RUM token, no data-store credentials and no key
+  ring, whatever `ReceivesClusterSecrets` or the chart name say. Its pod runs AI agent sessions; its only identity is
+  the per-workload host client the controller puts on the request as the secret-flagged overrides
+  `secrets.hostClientId` and `secrets.hostClientSecret`, which end in `{release}-octo-secrets` like every secret
+  override and never in a values file. It deploys into the deployment site namespace like an application. Tests:
+  `AppendClusterSecretsTests` (`AgentHost_*`), `AgentHostWorkloadDeployTests`.
+
+  **Obligation: an agent host references only its own Secrets.** It shares the site namespace with the other
+  releases and their `{release}-octo-secrets`, and its `ValuesYaml` or a value override could point the chart at one
+  of them. After the dry run and before any Secret is written or helm installs anything,
+  `AgentHostSecretReferences` reads the rendered release (manifest and every hook, every object at any depth) and
+  `WorkloadReconciler` refuses the deploy (`AgentHostSecretReferenceException`, reported as the workload's Error
+  status) when one of these references names another Secret: `secretKeyRef.name` (`env[].valueFrom`), `secretRef.name`
+  (`envFrom[]`), `secret.secretName` (a `secret` volume) and `secret.name` (a `projected` volume source). In each of
+  these forms (`secretKeyRef`, `secretRef`, `secret`) every `name` and every `secretName` present is checked and must
+  be allowed, whichever of them the kubelet reads, so an allowed `secretName` cannot carry a foreign `name` past the
+  check (a key that holds no plain value counts as a reference without a name). Allowed are
+  `{release}-octo-secrets` and the Secrets the chart renders itself in this release (`kind: Secret` in the manifest
+  or a hook) whose name is the release name or starts with `{release}-`. A reference without a name, a manifest
+  that is no YAML and a missing rendered release are refused too. So is, fail closed, every rendered document the
+  Kubernetes decoder (`sigs.k8s.io/yaml`) reads differently than YAMLDotNet, the same plain-tree rule as
+  `WorkloadAllowList:RenderedManifest` (`WorkloadAllowList.IsPlainTree`): a YAML merge key `<<` (inline or via an
+  alias) or a `!!merge` tag, which Helm and Kubernetes apply and YAMLDotNet does not (`secret: {secretName:
+  <own>, <<: {name: <foreign>}}` would mount the foreign name), any other explicit tag, a tagged key and a key text
+  twice in one mapping (a quoted and a plain `name`; there the last one wins). Keys are looked up by their text, so
+  a quoted key is read like a plain one. Always enforced, for agent hosts only; the
+  message names objects and Secret names, never a value. Not covered: `imagePullSecrets` (the kubelet reads them,
+  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`; also not covered are RBAC objects the
+  chart renders (a `Role`/`ClusterRole` and its `RoleBinding` that grant access to `secrets`) and service-account-token
+  Secrets (`type: kubernetes.io/service-account-token`) the chart renders: this reference check does not read them, so
+  that the agent host chart renders none of them is a chart requirement (AB#11119). Tests:
+  `AgentHostSecretReferencesTests` (`AbuseCase_ForeignSecretBesideAnAllowedOneInTheSameReference_IsAViolation`, both
+  keys in each form; `AbuseCase_MergeKeyCarryingAForeignName_IsAViolation`, inline, alias and `!!merge` in each form;
+  `AbuseCase_QuotedKeyRepeatingTheReadKey_IsAViolation`, `AbuseCase_QuotedReadKeyBesideAnAllowedOtherKey_IsAViolation`),
+  `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
+  `AbuseCase_ReferenceInAHook_IsRefused`, `AbuseCase_NoRenderedRelease_IsRefused`,
+  `Deploy_ReferencesToTheChartsOwnReleaseScopedSecret_AreAllowed`).
+
+  **Only a declared workload kind is deployed.** One list, `WorkloadReconciler.SupportedWorkloadTypes`, is both the
+  declaration and the deploy gate: `DeployAsync` refuses any `WorkloadType` not in it before any helm run (a value
+  appended after this build as well as a defined one left out of the list), and the operator declares exactly that
+  list to the controller with `DeclareSupportedWorkloadTypesAsync` right after `RegisterOperatorAsync` (a controller
+  that pre-dates the method answers with SignalR's missing-method `HubException`, which is logged). The controller sends a kind only to an
+  operator that declared it. A site registration replays the site's queued workloads, so no site registers on a
+  connection before its declaration: the connect callback declares before its replay; a registration from a
+  `DeploymentSite` CR reconcile (`IOperatorHubInvoker.RegisterDeploymentSiteAsync`) waits until the current
+  connection declared (after `DeclarationWaitTimeout`, 30 s, or when the reconcile's token or the host's shutdown
+  cancels the wait, it is deferred to the replay or the retry loop); and the registration retry loop skips its tick
+  while the current connection has not declared. The gate opens only after `RegisterOperatorAsync` and the
+  declaration both succeeded, or the declaration was answered with SignalR's missing-method error (a `HubException`
+  whose message carries `HubException: Method does not exist.` or starts with `Unknown hub method '`,
+  `OperatorHubService.IsMissingHubMethod`: an older controller without the method, no failure, the registrations go
+  on). Any other `HubException` - a current controller's handler that fails server-side, transiently or not, answers
+  with one too - is a failed declaration. When either call throws anything else, the gate stays pending:
+  no site registers on that connection until the next run of the connect callback (which reuses the pending gate)
+  declared. On a reconnect the
+  callback replaces the previous connection's completed gate with a pending one before it resets the registration
+  state, so no retry tick sees a reset site and a completed gate. Residual: between a reconnect and the first line
+  of its callback the previous connection's completed gate still lets a CR registration (and a retry of a site that
+  was already unregistered) through; the controller still sends a kind only to an operator that declared it, so the
+  deploy gate holds. Tests: `ExecuteAsyncTests`
+  (`ExecuteAsync_OnConnect_DeclaresSupportedWorkloadTypesIncludingAgentHost_BeforeAnySiteRegisters`,
+  `ExecuteAsync_ControllerRejectsTheDeclaration_RegistrationGoesOn`, `RegisterDeploymentSite_FromTheCrPath_*`
+  including `…AServerSideHubExceptionOfTheDeclarationDefersTheRegistration`, `IsMissingHubMethod_*`),
+  `ReconnectDeclarationGateTests` (retry tick and CR registration during a reconnect's declaration, canceled
+  reconcile, host shutdown, failed declaration or operator registration),
+  `AgentHostWorkloadDeployTests` (`Deploy_UnknownWorkloadType_InstallsNothing`,
+  `Deploy_ADefinedButUndeclaredWorkloadType_InstallsNothing`, `EveryDeclaredKindDeploys_EveryOtherKindIsRefused`).
+
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
   into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each
