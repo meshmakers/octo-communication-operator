@@ -22,11 +22,11 @@ internal class AppendClusterSecretsTests
     {
         // Regression for pure edge adapters (Modbus / Loxone): the broker
         // password must be injected regardless of ReceivesClusterSecrets,
-        // because every adapter needs the controller command bus. Data-store
+        // because their chart reads it for the command bus. Data-store
         // secrets stay gated on the flag.
         var existing = new[] { new ValueOverrideDto { Path = "image.tag", Value = "v1", IsSecret = false } };
 
-        var result = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, FullClusterOptions());
+        var result = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, FullClusterOptions(), "octo-modbus-plug");
 
         var injected = result.Where(e => e.IsSecret).ToArray();
         await Assert.That(injected.Length).IsEqualTo(1);
@@ -62,7 +62,7 @@ internal class AppendClusterSecretsTests
     [Test]
     public async Task FlagOn_FullOptions_InjectsAllFourSecretFlaggedEntries()
     {
-        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions());
+        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions(), "octo-modbus-plug");
 
         await Assert.That(result.Count).IsEqualTo(4);
         foreach (var entry in result)
@@ -85,7 +85,7 @@ internal class AppendClusterSecretsTests
             BrokerPassword = "only-rabbit",
         };
 
-        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].Path).IsEqualTo("secrets.rabbitmq");
@@ -102,7 +102,7 @@ internal class AppendClusterSecretsTests
         // operator entry in the merged list.
         var entityOverride = new ValueOverrideDto { Path = "secrets.databaseUser", Value = "entity-pwd", IsSecret = true };
 
-        var result = WorkloadReconciler.AppendClusterSecrets(new[] { entityOverride }, receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions());
+        var result = WorkloadReconciler.AppendClusterSecrets(new[] { entityOverride }, receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions(), "octo-modbus-plug");
 
         var index = result.Select((e, i) => new { e, i })
             .Where(x => x.e.Path == "secrets.databaseUser")
@@ -133,7 +133,7 @@ internal class AppendClusterSecretsTests
     {
         var opts = new OperatorOptions { RootCaCertificate = "ca-pem-content" };
 
-        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts);
+        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].Path).IsEqualTo("secrets.rootCa");
@@ -147,7 +147,7 @@ internal class AppendClusterSecretsTests
         var opts = FullClusterOptions();
         opts.RootCaCertificate = "ca-pem-content";
 
-        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+        var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         var paths = result.Select(e => e.Path).ToArray();
         await Assert.That(paths).Contains("secrets.rootCa");
@@ -167,8 +167,8 @@ internal class AppendClusterSecretsTests
     {
         var existing = new[] { new ValueOverrideDto { Path = "image.tag", Value = "v1", IsSecret = false } };
 
-        var resultFlagOff = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, FullClusterOptions());
-        var resultFlagOn = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions());
+        var resultFlagOff = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, FullClusterOptions(), "octo-modbus-plug");
+        var resultFlagOn = WorkloadReconciler.AppendClusterSecrets(existing, receivesClusterSecrets: true, WorkloadTypeDto.Adapter, FullClusterOptions(), "octo-modbus-plug");
 
         await Assert.That(resultFlagOff.Select(e => e.Path)).DoesNotContain("secrets.rootCa");
         await Assert.That(resultFlagOn.Select(e => e.Path)).DoesNotContain("secrets.rootCa");
@@ -180,7 +180,7 @@ internal class AppendClusterSecretsTests
         var entityOverride = new ValueOverrideDto { Path = "secrets.rootCa", Value = "entity-ca-pem", IsSecret = false };
         var opts = new OperatorOptions { RootCaCertificate = "operator-ca-pem" };
 
-        var result = WorkloadReconciler.AppendClusterSecrets(new[] { entityOverride }, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts);
+        var result = WorkloadReconciler.AppendClusterSecrets(new[] { entityOverride }, receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         var index = result.Select((e, i) => new { e, i })
             .Where(x => x.e.Path == "secrets.rootCa")
@@ -198,7 +198,7 @@ internal class AppendClusterSecretsTests
         // string at secrets.rootCa, not a valueFrom.secretKeyRef envelope.
         var opts = new OperatorOptions { RootCaCertificate = "ca-pem-content" };
 
-        var injected = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts);
+        var injected = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: false, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
         var yaml = WorkloadOverrideYamlBuilder.Build(injected, "rel-octo-secrets");
 
         await Assert.That(yaml).IsNotNull();
@@ -228,7 +228,7 @@ internal class AppendClusterSecretsTests
         };
 
         var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(),
-            receivesClusterSecrets: true, WorkloadTypeDto.AdapterPool, opts);
+            receivesClusterSecrets: true, WorkloadTypeDto.AdapterPool, opts, "octo-modbus-plug");
 
         var paths = result.Select(v => v.Path).ToArray();
         await Assert.That(paths).DoesNotContain("secrets.databaseUser");
@@ -239,14 +239,14 @@ internal class AppendClusterSecretsTests
     [Test]
     public async Task AdapterPool_StillGetsTheCommandBusAndTheTrustAnchor()
     {
-        // What a pool member CAN pick up, stated positively: the two unconditional tiers. Neither
+        // What a pool member CAN pick up, stated positively: the two tiers below. Neither
         // carries tenant authority — the RabbitMQ command bus connects it to the controller, and
         // the root CA lets it complete the TLS handshake. Tenant-scoped access arrives with a
         // lease and leaves with it.
         var opts = new OperatorOptions { BrokerPassword = "rabbit-pwd", RootCaCertificate = "ca-pem" };
 
         var result = WorkloadReconciler.AppendClusterSecrets(Array.Empty<ValueOverrideDto>(),
-            receivesClusterSecrets: true, WorkloadTypeDto.AdapterPool, opts);
+            receivesClusterSecrets: true, WorkloadTypeDto.AdapterPool, opts, "octo-modbus-plug");
 
         var paths = result.Select(v => v.Path).ToArray();
         await Assert.That(paths).Contains("secrets.rabbitmq");
@@ -292,7 +292,7 @@ internal class AppendClusterSecretsTests
         var opts = new OperatorOptions { IronOcrLicenseKey = "IRONOCR.TEST.KEY" };
 
         var result = WorkloadReconciler.AppendClusterSecrets(
-            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         await Assert.That(result.Count).IsEqualTo(0);
     }
@@ -368,7 +368,7 @@ internal class AppendClusterSecretsTests
         var opts = new OperatorOptions { Dash0WebAuthToken = "auth_test" };
 
         var result = WorkloadReconciler.AppendClusterSecrets(
-            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         await Assert.That(result.Count).IsEqualTo(0);
     }
@@ -468,7 +468,7 @@ internal class AppendClusterSecretsTests
         };
 
         var result = WorkloadReconciler.AppendClusterSecrets(
-            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         var keyPaths = result.Select(e => e.Path).Where(p => p.StartsWith("secrets.secretEncryption.keys.")).ToArray();
         await Assert.That(keyPaths).IsEquivalentTo(new[] { "secrets.secretEncryption.keys.k1", "secrets.secretEncryption.keys.k2" });
@@ -492,7 +492,7 @@ internal class AppendClusterSecretsTests
         opts.ClusterSecrets.SecretEncryptionKeys["k2"] = "";
 
         var result = WorkloadReconciler.AppendClusterSecrets(
-            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts);
+            Array.Empty<ValueOverrideDto>(), receivesClusterSecrets: true, WorkloadTypeDto.Adapter, opts, "octo-modbus-plug");
 
         await Assert.That(result.Select(e => e.Path)).DoesNotContain("secrets.secretEncryption.keys.k2");
     }

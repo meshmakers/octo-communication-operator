@@ -105,10 +105,11 @@ the `WorkloadReconciler` over the `helm` CLI.
   Before the override builder runs, the reconciler also calls `AppendClusterSecrets`. Each value has
   its own gate; which one decides what a workload can read:
 
-  1. **Always, when the option is set: `secrets.rabbitmq`** (from `BrokerPassword`). RabbitMQ is the
-     controller-to-adapter command bus; every adapter needs it whether or not it touches data stores.
-     Tying it to the cluster-secrets gate once made pure edge adapters (Modbus, Loxone) fail the chart's
-     mandatory `secrets.rabbitmq` check.
+  1. **By chart name: `secrets.rabbitmq`** (from `BrokerPassword`), for the charts named in
+     `WorkloadReconciler.ChartsReadingBrokerPassword`, whatever `ReceivesClusterSecrets` says. RabbitMQ is the
+     controller-to-adapter command bus; pure edge adapters (Modbus, Loxone) need it too. It is one password for the
+     whole installation, so a chart that does not read it gets nothing. A chart that starts to read it is added to
+     the list in the same change; without the entry its render fails on the mandatory `secrets.rabbitmq` check.
 
   2. **Always, when the option is set: `secrets.rootCa`** (from `RootCaCertificate`). On a cluster with a
      private CA every workload that opens TLS to the Communication Controller needs the same trust
@@ -347,23 +348,38 @@ terminating and pending pods yes; finished pods no) and the history/parse cases 
 
 ## Value Keys of a Workload with Cluster Secrets
 
-AB#11199. A workload with `ReceivesClusterSecrets` runs with the installation's shared credentials (every tenant's
-database, stream data, the SECRET key ring). A value that swaps its image, adds an `exec` probe, mounts a host path or
+AB#11199. A workload gets cluster secrets (`WorkloadReconciler.GetsClusterSecrets`) when its kind may receive operator
+secrets and at least one of these holds:
+
+- `ReceivesClusterSecrets` is set (every tenant's database, stream data, the SECRET key ring);
+- the operator has a `BrokerPassword` and the chart is in `ChartsReadingBrokerPassword`;
+- the operator has an `IronOcrLicenseKey` and the chart is in `ChartsReadingIronOcrLicense`.
+
+The Dash0 token does not count, because browsers receive it. An operator without a broker password does not judge an
+edge adapter for it, so that adapter can bring its own broker.
+
+A value that swaps its image, adds an `exec` probe, mounts a host path or
 points it at another service would run the tenant's own code next to those credentials. So the values such a workload
 sets itself may only size and place it and raise its modes.
 
-**Invariant.** For a workload with `ReceivesClusterSecrets`, every key path of its `ValuesYaml` (each leaf, and each
-empty map or list) and every ValueOverride path is one of `WorkloadTenantValueKeys.AllowedKeys`, with a value of the
+**Invariant.** For a workload that gets cluster secrets, every key path of its `ValuesYaml` (each leaf, and each
+empty map or list) and every ValueOverride path is one of `WorkloadTenantValueKeys.AllowedKeysOf`, with a value of the
 form that key takes:
 
 - **Scalar keys, nothing below them:** `replicaCount` and `terminationGracePeriodSeconds` take a plain number (digits
   only); `logLevel`, `logLevelRoot`, `runtimeReadGuard.mode`, `dataPermissions.defaultWriteMode` and
   `dataPermissions.typeRolesMode` a plain word; `serviceAccountClientId` a client id; `secrets.serviceAccountClientSecret`
   a single line (a secret-flagged ValueOverride is not read; on any other key a secret-flagged ValueOverride is
-  refused). Charts render some of them unquoted at pod-spec level
+  refused, except the maco-app key below). Charts render some of them unquoted at pod-spec level
   (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
 - **Map keys, with everything below them:** `resources`, `autoscaling`, `nodeSelector`, `tolerations`, `affinity`;
   every key and value below them is a single line of at most 256 characters.
+- **Adapter pool only:** `adapterPool.poolTenantId` and `adapterPool.poolRtId`, and only with the tenant id and the
+  workload rtId of the deploy request. The controller sets both but keeps a value the pool entity pins itself, and a
+  foreign tenant id would connect the pool as a member of another tenant.
+- **`maco-app` only:** `communicationClientId`, a client id, and `secrets.communicationClientSecret`, only as a
+  secret-flagged ValueOverride. They are the app's own client of its own tenant. Its `communicationControllerUrl` and
+  `assetServicesUrl` stay refused.
 - **A single line** has no line break and no control character other than a tab: neither `\n` and `\r` nor the
   breaks a YAML 1.1 parser such as helm's also reads (U+0085, U+2028, U+2029).
 
@@ -385,15 +401,16 @@ quoted dotted keys and further documents are judged by the keys they produce. An
 decodes the tag, so `!!binary` would hand helm a multi-line string the check had read as a plain word. The check runs right after the
 repository check and before `AppendClusterSecrets`, so a refused deploy writes no Secret, adds no helm repository and
 starts no helm run. It applies in every mode of the workload allow-list (it has no Audit mode), and the operator's own
-`--set` values and context layer are not judged. Workloads without `ReceivesClusterSecrets` are not judged by it.
+`--set` values and context layer are not judged. A workload that gets no cluster secret is not judged by it.
 
-**Open part of AB#11199.** A workload without the flag is not judged, although the operator gives it the broker password
-(`secrets.rabbitmq`) and, by chart name, the OCR licence key or the Dash0 ingest token. That part follows in its own
-change.
+**Open part of AB#11199.** The chart lists name a chart, not where it comes from. While the workload allow-list runs in
+`Audit`, a workload without the flag whose chart comes from a foreign repository under the name of a reader chart still
+gets the broker password. `Enforce` closes this, or a later rule that binds the secrets to a trusted pair of repository
+and chart.
 
 An agent host (`WorkloadTypeDto.AgentHost`) is not judged either, also with `ReceivesClusterSecrets` set: the operator
-gives it no secret at all. `WorkloadReconciler.MayReceiveOperatorSecrets` is the one rule behind both, so with the flag
-set every kind that can get an operator secret is judged, and so is a new kind until it is excluded there. A workload that changes its
+gives it no secret at all. `WorkloadReconciler.MayReceiveOperatorSecrets` is the one rule behind both: every other
+kind is judged as soon as it gets a cluster secret, and so is a new kind until it is excluded there. A workload that changes its
 kind to agent host, or names the mesh adapter chart as one, gets no cluster secret: `{release}-octo-secrets` is replaced
 as a whole (or removed), and helm does not reuse the values of the earlier release because every deploy passes the
 context values file. Tests: `TenantValueKeysTests` (`EveryKind_SecretsAndJudgement` for both flag values,
@@ -406,14 +423,16 @@ release cannot name the Secret it writes.
 A reconciliation that finds its desired state already deployed (AB#6471) returns before the check: a release
 installed before this rule with a refused key keeps running, with the Secret it has, until its next deploy or changed
 reconciliation, which is then refused. An operator upgrade alone redeploys no such release. Tests:
-`WorkloadReconcilerTests/TenantValueKeysTests.cs`.
+`WorkloadReconcilerTests/TenantValueKeysTests.cs`, `WorkloadReconcilerTests/SecretsWithoutTheFlagTests.cs`.
 
-**Required rollout order.** A workload with `ReceivesClusterSecrets` whose own values set a key outside the list is
-refused from this operator version on, so such a workload must drop the key or `ReceivesClusterSecrets` before the
-operator is rolled out. Known case: the meshmakers-app accounting host (`MeshmakersAccounting.Host` blueprint,
+**Required rollout order.** A workload that gets cluster secrets and whose own values set a key outside the list is
+refused from this operator version on, so such a workload must drop the key before the operator is rolled out (a chart
+that reads neither the broker password nor the OCR licence may drop `ReceivesClusterSecrets` instead). Known cases: the meshmakers-app accounting host (`MeshmakersAccounting.Host` blueprint,
 `seed-data/entities.yaml`) sets `ReceivesClusterSecrets: true` with ten ValueOverrides outside the list (`publicUri`,
 `rootTenantId`, `clientId`, `authorityUrl`, `apiUrl` and the service URLs); every changed deploy of it is refused until
-its seed changes. The running release keeps running.
+its seed changes. `maco-app` needs `communicationControllerUrl` and `assetServicesUrl`, so its chart has to take both
+from the operator's context values before this operator reaches an environment with it. An adapter without the flag that
+sets an image key or any other key outside the list is refused as well. The running release keeps running.
 
 ## Operator Secret of a Workload with Cluster Secrets
 
@@ -453,16 +472,16 @@ Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `OperatorSecretNameT
 `OperatorHubServiceTests/WorkloadDeployedAsyncTests` (`ReportsToTheController_NeverCarryTheRandomPartOfASecretName`).
 
 **Rollout.** This rule and the check of the rendered Secret references ship in one operator release: the random name
-alone does not stop a release from naming another release's fixed Secret. Deploy every workload with
-`ReceivesClusterSecrets` once after the operator upgrade (a reconciliation is not enough), so that its value keys are
-judged and its fixed Secret is gone.
+alone does not stop a release from naming another release's fixed Secret. Deploy every workload
+once after the operator upgrade (a reconciliation is not enough), also one without `ReceivesClusterSecrets`: its fixed
+Secret still holds the broker password of the earlier operator. The deploy judges the value keys and removes that Secret.
 
 ## Secret References of Every Workload
 
 AB#11199. Every workload shares its namespace (`DeploymentSiteNamespace`, default `octo`) with the platform's Secrets
 (octo-helm-core `<fullname>-backend` with the database, broker and signing-key passwords, `-signing-key`, `-ca`; the
 operator's `-broker`, `-cluster-secrets` and webhook Secrets) and with the operator Secret of every other release; all
-of these names but the random ones are predictable. A workload without `ReceivesClusterSecrets`, whose values are
+of these names but the random ones are predictable. A workload that gets no cluster secret, whose values are
 not judged, could otherwise name one of them in its values and read the installation's credentials.
 
 **Invariant.** After the dry run, every pod spec of the release and of its hooks references only Secrets the release

@@ -349,16 +349,34 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task FlagSwitchedOff_WritesTheFixedNameAndRemovesTheClusterSecret()
+    public async Task FlagSwitchedOffWithoutAnyOtherClusterSecret_WritesTheFixedNameAndRemovesTheClusterSecret()
+    {
+        Options.BrokerPassword = null;
+        await Deploy(Adapter());
+        var flaggedName = SingleNewName();
+
+        await Deploy(Adapter(receivesClusterSecrets: false) with
+        {
+            Values = [new ValueOverrideDto { Path = "secrets.own", Value = "own", IsSecret = true }],
+        });
+
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
+        await Assert.That(_secrets[FixedName].Data.ContainsKey(MongoKey)).IsFalse();
+        await Assert.That(flaggedName).IsNotEqualTo(FixedName);
+    }
+
+    [Test]
+    public async Task FlagSwitchedOffWithTheBrokerPassword_WritesANewRandomNameWithoutTheDataStoreSecret()
     {
         await Deploy(Adapter());
         var flaggedName = SingleNewName();
 
         await Deploy(Adapter(receivesClusterSecrets: false));
 
-        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
-        await Assert.That(_secrets[FixedName].Data.ContainsKey(MongoKey)).IsFalse();
-        await Assert.That(flaggedName).IsNotEqualTo(FixedName);
+        var unflaggedName = _secrets.Names.Single();
+        await Assert.That(unflaggedName).IsNotEqualTo(flaggedName);
+        await Assert.That(unflaggedName).IsNotEqualTo(FixedName);
+        await Assert.That(_secrets[unflaggedName].Data.Keys).IsEquivalentTo(new[] { "secrets.rabbitmq" });
     }
 
     [Test]
