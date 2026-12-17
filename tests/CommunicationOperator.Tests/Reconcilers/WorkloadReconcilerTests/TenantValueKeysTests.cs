@@ -223,6 +223,40 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    [Arguments("nodeSelector:\n  \"zone\\nimage\": a\n")]
+    [Arguments("nodeSelector:\n  \"zone\\u2028image\": a\n")]
+    [Arguments("affinity:\n  \"node\\nimage\":\n    zone: a\n")]
+    [Arguments("affinity:\n  \"node\\nimage\": {}\n")]
+    public async Task ValuesYamlKeyBelowAMapKeyThatIsNoSingleLine_IsRefusedBeforeAnything(string valuesYaml)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), "ValuesYaml has a key below");
+    }
+
+    [Test]
+    public async Task ValuesYamlKeyBelowAMapKeyThatIsTooLong_IsRefusedBeforeAnything()
+    {
+        RenderAdapter();
+        var longKey = new string('a', 257);
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, $"nodeSelector:\n  {longKey}: a\n"),
+            "ValuesYaml has a key below");
+    }
+
+    [Test]
+    [Arguments("nodeSelector.zone\nimage")]
+    [Arguments("nodeSelector.zone\u0085image")]
+    [Arguments("tolerations[0].key\nimage")]
+    public async Task ValueOverridePathThatIsNoSingleLine_IsRefusedBeforeAnything(string path)
+    {
+        RenderAdapter();
+        var overrides = new[] { new ValueOverrideDto { Path = path, Value = "a" } };
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), "A ValueOverride key is not");
+    }
+
+    [Test]
     public async Task ValueOverrideBelowAListEntryOfAMapKey_StillDeploys()
     {
         RenderAdapter();
@@ -463,6 +497,16 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
 
     private void EarlierReleaseLeftItsSecret() =>
         Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+
+    [Test]
+    [Arguments("- image\n")]
+    [Arguments("image\n")]
+    public async Task ValuesYamlThatIsNoMapping_IsRefusedBeforeAnything(string valuesYaml)
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), "is not a mapping");
+    }
 
     [Test]
     public async Task UnreadableValuesYaml_IsRefused()
