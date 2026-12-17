@@ -558,8 +558,10 @@ operator with YAMLDotNet, and the two do not agree on all of YAML. So only the s
 refuses the release before anything is written, in both allow-list modes, because `WorkloadSecretReferences` judges
 every workload. A new check of rendered output uses this class and never a `YamlStream` of its own.
 
-**Documents.** The text is split only at lines that begin with `---` (a line ends with LF or CRLF; behind `---` only
-blanks and a comment), and each part holds at most one document. A part with only comments or `null` creates nothing.
+**Documents.** The text is split only at separator lines: `---`, then nothing, only spaces and tabs, or spaces and tabs
+and a comment (a line ends with LF or CRLF). Every other line that begins with `---` refuses the text, also `---#` and
+`---` with any other blank, such as U+00A0: Kubernetes keeps such a line as text when it is the first one of a document,
+which a hook can start with. Each part holds at most one document. A part with only comments or `null` creates nothing.
 
 **Forms inside a document** (`RenderedManifestSubset`). It reads the parser events one by one and checks the raw text of
 each, and every character between two of them has to be a blank, a line end, a comment, a sequence dash or the colon of a
@@ -574,7 +576,7 @@ level, and a stack overflow would end the operator for all tenants.
 | Quoted keys and values | single or double quotes, also folded over several lines; no raw tab, no empty line, only the escapes both readers know (not `\/`) |
 | Literal block texts | `\|` with an optional indent (`\|2`) and `-` or `+`; nothing else on that line, no tab before the first word |
 | Plain (unquoted) values | do not start with a YAML indicator, `---` or `...`; allowed starts are also `-` before a letter, digit, `-`, `.`, `/` or `_` (`--flag`, `-5`) and `:` before a letter or digit (`:8080`); no tab, `: ` or ` #` inside and no colon at the end; may be folded over several lines, of which none is empty or starts with `?` or `#` |
-| Plain keys | start with no indicator, so not with `-` or `:` either; no boolean, number, null or `<<` |
+| Plain keys | start with no indicator, so not with `-` or `:` either; no boolean, number (also with `_` in it), null or `<<` |
 | Booleans | a plain value only as `true` or `false` |
 | Comments | on their own line or behind a blank |
 
@@ -614,8 +616,9 @@ block and texts with tabs or emoji in double quotes. All of that is accepted. It
 
 **Measured, not proven.** The forms were chosen by reading the decoder of helm 4.2.4 (apimachinery 0.36.1,
 `sigs.k8s.io/yaml` 1.6.0, go-yaml 2.4.3). On 2026-12-17 a tool outside this repository compared YAMLDotNet 18.1.0 with
-helm 4.3.3 (699,824 generated and mutated texts, 222,585 of them accepted) and with the offline decoder of kubectl
-(1,117 manifests with 4,991 objects), and found no accepted text with another tree. That is a sample and no guarantee.
+helm 4.3.3 (699,868 generated and mutated texts, 222,498 of them accepted) and with the offline decoder of kubectl
+(1,117 manifests with 4,991 objects, and 61,198 hook texts with unusual first lines, 1,198 of them rendered by helm,
+3,368 accepted), and found no accepted text with another tree. That is a sample and no guarantee.
 A new version of YAMLDotNet, or a wider subset, needs a new comparison.
 
 An `items` list on any kind stands for its items: Kubernetes creates those, not the object around them. Each check
