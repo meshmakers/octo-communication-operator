@@ -17,6 +17,9 @@ public sealed record HelmRenderedRelease(string? ChartVersion, string Manifest, 
 {
     /// <summary>The chart's <c>crds/</c> files; empty when there are none.</summary>
     public IReadOnlyList<string> CrdFileNames => CrdFiles ?? [];
+
+    /// <summary>The hooks a deploy can create; a test hook runs only on <c>helm test</c>.</summary>
+    public IEnumerable<HelmRenderedHook> DeployedHooks => Hooks.Where(hook => !hook.IsTestOnly);
 }
 
 /// <summary>One hook of a rendered release.</summary>

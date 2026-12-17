@@ -1,6 +1,7 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
 using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestTrees;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -21,7 +22,6 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// </summary>
 public static class WorkloadSecretReferences
 {
-    private static readonly string[] YamlNullTexts = ["~", "null", "Null", "NULL"];
     private static readonly string[] ContainerListKeys = ["containers", "initContainers", "ephemeralContainers"];
 
     /// <summary>Each reference to a Secret outside the release, by Secret name; empty when none.</summary>
@@ -124,22 +124,6 @@ public static class WorkloadSecretReferences
         return roots;
     }
 
-    private static bool HasUntypedListItem(YamlNode node)
-    {
-        if (node is not YamlMappingNode objectMapping || Child(objectMapping, "items") is not YamlSequenceNode items)
-        {
-            return false;
-        }
-
-        return items.Children.Any(item => !IsTyped(item) || HasUntypedListItem(item));
-    }
-
-    internal static bool IsTyped(YamlNode node) =>
-        node is YamlMappingNode mapping && HasText(mapping, "apiVersion") && HasText(mapping, "kind");
-
-    private static bool HasText(YamlMappingNode mapping, string key) =>
-        Scalar(mapping, key) is { } text && !string.IsNullOrWhiteSpace(text) && !YamlNullTexts.Contains(text);
-
     private static bool IsPodCarrierOutside(YamlMappingNode mapping, string releaseNamespace)
     {
         if (Child(mapping, "metadata") is not YamlMappingNode metadata || Child(metadata, "namespace") is not { } namespaceNode)
@@ -209,34 +193,6 @@ public static class WorkloadSecretReferences
 
     internal static bool IsPodSpec(YamlMappingNode mapping) =>
         ContainerListKeys.Any(key => Child(mapping, key) != null) || Child(mapping, "volumes") != null;
-
-    internal static IEnumerable<YamlMappingNode> Mappings(YamlNode node)
-    {
-        switch (node)
-        {
-            case YamlMappingNode mapping:
-                yield return mapping;
-                foreach (var (_, value) in mapping.Children)
-                {
-                    foreach (var child in Mappings(value))
-                    {
-                        yield return child;
-                    }
-                }
-
-                break;
-            case YamlSequenceNode sequence:
-                foreach (var item in sequence.Children)
-                {
-                    foreach (var child in Mappings(item))
-                    {
-                        yield return child;
-                    }
-                }
-
-                break;
-        }
-    }
 
     private static IEnumerable<string> ReferencedSecretNames(YamlMappingNode podSpec)
     {
