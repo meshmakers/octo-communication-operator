@@ -177,10 +177,9 @@ the `WorkloadReconciler` over the `helm` CLI.
   twice in one mapping (a quoted and a plain `name`; there the last one wins). Keys are looked up by their text, so
   a quoted key is read like a plain one. Always enforced, for agent hosts only; the
   message names objects and Secret names, never a value. Not covered: `imagePullSecrets` (the kubelet reads them,
-  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`; also not covered are RBAC objects the
-  chart renders (a `Role`/`ClusterRole` and its `RoleBinding` that grant access to `secrets`) and service-account-token
-  Secrets (`type: kubernetes.io/service-account-token`) the chart renders: this reference check does not read them, so
-  that the agent host chart renders none of them is a chart requirement (AB#11119). Tests:
+  the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`. ServiceAccounts and their token Secrets
+  are judged for every workload ([ServiceAccounts of every workload](#serviceaccounts-of-every-workload)), which also
+  says what keeps RBAC objects of a chart out. Tests:
   `AgentHostSecretReferencesTests` (`AbuseCase_ForeignSecretBesideAnAllowedOneInTheSameReference_IsAViolation`, both
   keys in each form; `AbuseCase_MergeKeyCarryingAForeignName_IsAViolation`, inline, alias and `!!merge` in each form;
   `AbuseCase_QuotedKeyRepeatingTheReadKey_IsAViolation`, `AbuseCase_QuotedReadKeyBesideAnAllowedOtherKey_IsAViolation`),
@@ -467,8 +466,9 @@ go into.
 reconciliation with an unchanged desired state still runs no helm and restarts nothing. A manual `helm rollback` to an
 older revision does not find its Secret, because the successful deploy removed it; deploy the workload instead.
 
-**Condition.** Pods must not be able to read the Secrets of the namespace through their own service account; that is
-set by the operator's role bindings in `octo-helm-core`, not here.
+**Condition.** Pods must not be able to read the Secrets of the namespace through their own service account. The
+operator chart in `octo-helm-core` binds the operator's rights to the operator's own ServiceAccount only, and
+[ServiceAccounts of every workload](#serviceaccounts-of-every-workload) keeps workloads off that account.
 
 Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `WorkloadReconcilerTests/OperatorSecretNameLogTests.cs`,
 `OperatorSecretNameTests.cs`,
@@ -534,8 +534,43 @@ reconciliation, which is then refused.
 
 Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
 emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
-`containers` list) is not judged as a pod spec. As for an agent host, RBAC objects and service-account-token Secrets
-the chart renders, and Secret fields no pod spec reference covers (a CSI `nodePublishSecretRef`), are not judged.
+`containers` list) is not judged as a pod spec. Secret fields no pod spec reference covers (a CSI
+`nodePublishSecretRef`) are not judged.
+
+## ServiceAccounts of Every Workload
+
+Every workload shares its namespace with the ServiceAccount of the operator, which may read and write the Secrets there,
+and with the accounts of the other releases.
+
+**Invariant.** After the dry run, for every workload kind (agent hosts included) and in every allow-list mode:
+
+| What the release renders | Accepted | Refused |
+|---|---|---|
+| `serviceAccountName` or the deprecated `serviceAccount` of a pod spec (both keys are judged) | absent, null, empty, `default`, or a ServiceAccount the release manifest renders | any other name, and a value that is no text |
+| a Secret of `type: kubernetes.io/service-account-token` | its `kubernetes.io/service-account.name` is a ServiceAccount the release manifest renders, in the release namespace | any other account (`default` included), no account, another namespace |
+| a ServiceAccount in a hook | never | always: helm deletes and recreates an existing object of a hook's name |
+
+A ServiceAccount counts as rendered under the same conditions as a Secret above: `apiVersion: v1`, in the release
+namespace, a document or an item of a `List` kind, no `items` key. The pod specs are the ones the Secret check finds, on
+the same parsed release (`WorkloadSecretReferences`), hooks included except those that run only on `helm test`.
+`WorkloadServiceAccounts` lists the violations and the deploy is refused with `WorkloadServiceAccountException` before
+the operator Secret is written and before the install. The message names objects and accounts, never a value. A rendered
+account with the name of an account another release owns passes this check and fails the install: helm does not take over
+an object it does not own, and the operator does not ask it to.
+
+**Projected tokens.** A projected `serviceAccountToken` volume has no account field; it always holds a token of the pod's
+own account. The rule for pod specs therefore covers it.
+
+**RBAC objects.** `Role`, `ClusterRole`, `RoleBinding` and `ClusterRoleBinding` in a workload chart are not judged here.
+The operator's role in `octo-helm-core` grants nothing on `rbac.authorization.k8s.io`, so the API server refuses them
+and the install is rolled back; the render tests of that chart pin it. An operator that runs with wider rights (a
+developer's cluster-admin kubeconfig) does not have this protection.
+
+**What a chart needs.** Render the account the pods name (`serviceAccount.create: true` in the usual chart scaffold), or
+name none. A chart set to `serviceAccount.create: false` with the name of an account from outside its release is refused.
+The rule came with no transition period: such a workload keeps its running revision and fails its next deploy.
+
+Tests: `WorkloadServiceAccountsTests.cs`, `WorkloadReconcilerTests/ServiceAccountTests.cs`.
 
 ## Workload Allow-List: the Operator's Second Gate
 
@@ -570,8 +605,7 @@ for the same reason (it is the rendered release, Secrets included).
 `ChartVersion`) and a version range alike - so a chart published, or a repository index refreshed by a concurrent
 deploy, between the two helm calls is not installed unchecked.
 
-**Not covered (residual for piece E, admission and RBAC).** Pod privileges, hostPath, a `serviceAccountName` that
-names another service account of the shared namespace, and a chart whose rendering is not deterministic between the
+**Not covered (residual for piece E, admission and RBAC).** Pod privileges, hostPath, and a chart whose rendering is not deterministic between the
 dry run and the install: `lookup` results that change in between, or `rand*`, `now` or `uuidv4` reached through `tpl`. A release already running is not torn down when a cluster flips to Enforce; its next helm run is checked.
 Images under keys other than `image` in custom resources are not seen.
 

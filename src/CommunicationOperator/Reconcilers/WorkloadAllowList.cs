@@ -473,7 +473,7 @@ public static class WorkloadAllowList
     private static string? ScalarText(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar && !IsNullScalar(scalar) ? scalar.Value : null;
 
-    private static bool IsNullScalar(YamlScalarNode scalar) =>
+    internal static bool IsNullScalar(YamlScalarNode scalar) =>
         scalar.Value == null ||
         (scalar.Style == YamlDotNet.Core.ScalarStyle.Plain && NullLiterals.Contains(scalar.Value, StringComparer.Ordinal)) ||
         (scalar.Style is not YamlDotNet.Core.ScalarStyle.Plain && scalar.Value.Length == 0);

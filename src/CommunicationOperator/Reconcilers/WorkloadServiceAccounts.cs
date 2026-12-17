@@ -1,0 +1,117 @@
+using Meshmakers.Octo.Communication.Operator.Helm;
+using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.WorkloadSecretReferences;
+
+namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
+
+/// <summary>
+///     Every workload shares its namespace with the ServiceAccounts of the operator and of the other releases. Its pods
+///     may therefore run only as <c>default</c> or as an account its own release manifest renders, and a token Secret it
+///     renders may name only such a rendered account. An account a hook renders is refused: helm replaces an existing
+///     object of a hook's name.
+/// </summary>
+public static class WorkloadServiceAccounts
+{
+    private const string DefaultAccount = "default";
+    private const string AccountKind = "ServiceAccount";
+    private const string TokenSecretType = "kubernetes.io/service-account-token";
+    private const string TokenAccountAnnotation = "kubernetes.io/service-account.name";
+    private static readonly string[] PodAccountKeys = ["serviceAccountName", "serviceAccount"];
+
+    /// <summary>Each use of an account outside the release, by object and account name; empty when none.</summary>
+    public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string releaseNamespace)
+    {
+        var violations = new List<string>();
+        if (rendered is null)
+        {
+            violations.Add("no rendered release to check the ServiceAccounts of");
+            return violations;
+        }
+
+        var manifestRoots = Documents(rendered.Manifest, "the rendered manifest", violations);
+        var hookRoots = HookDocuments(rendered, violations);
+        var renderedAccounts = manifestRoots
+            .SelectMany(root => CreatedObjectNames(root, AccountKind, releaseNamespace))
+            .ToHashSet(StringComparer.Ordinal);
+
+        violations.AddRange(hookRoots.SelectMany(Mappings).Where(IsAccountObject)
+            .Select(account => $"a hook renders ServiceAccount '{ObjectName(account)}'"));
+
+        foreach (var root in manifestRoots.Concat(hookRoots))
+        {
+            violations.AddRange(PodViolations(root, renderedAccounts));
+            violations.AddRange(TokenSecretViolations(root, renderedAccounts, releaseNamespace));
+        }
+
+        return violations;
+    }
+
+    private static IEnumerable<string> PodViolations(YamlNode root, HashSet<string> renderedAccounts)
+    {
+        foreach (var podSpec in PodSpecs(root))
+        {
+            foreach (var accountKey in PodAccountKeys)
+            {
+                var accountNode = Child(podSpec, accountKey);
+                if (accountNode is null || IsAllowedPodAccount(accountNode, renderedAccounts))
+                {
+                    continue;
+                }
+
+                yield return $"a pod of {OwnerOf(root, podSpec)} runs as ServiceAccount " +
+                             $"{Shown((accountNode as YamlScalarNode)?.Value)}, which its release manifest does not render";
+            }
+        }
+    }
+
+    private static bool IsAllowedPodAccount(YamlNode accountNode, HashSet<string> renderedAccounts)
+    {
+        if (accountNode is not YamlScalarNode accountText)
+        {
+            return false;
+        }
+
+        return WorkloadAllowList.IsNullScalar(accountText) ||
+               accountText.Value is null or "" or DefaultAccount ||
+               renderedAccounts.Contains(accountText.Value);
+    }
+
+    private static IEnumerable<string> TokenSecretViolations(YamlNode root, HashSet<string> renderedAccounts,
+        string releaseNamespace)
+    {
+        foreach (var tokenSecret in Mappings(root).Where(mapping => Scalar(mapping, "type") == TokenSecretType))
+        {
+            var metadata = Child(tokenSecret, "metadata") as YamlMappingNode;
+            var annotations = metadata is null ? null : Child(metadata, "annotations") as YamlMappingNode;
+            var accountName = annotations is null ? null : Scalar(annotations, TokenAccountAnnotation);
+            if (accountName is null || !renderedAccounts.Contains(accountName))
+            {
+                yield return $"{OwnerOf(root, tokenSecret)} holds a token of ServiceAccount {Shown(accountName)}, " +
+                             "which its release manifest does not render";
+            }
+            else if (!IsInNamespace(metadata!, releaseNamespace))
+            {
+                yield return $"{OwnerOf(root, tokenSecret)} holds a ServiceAccount token outside the release namespace";
+            }
+        }
+    }
+
+    private static bool IsAccountObject(YamlMappingNode mapping) =>
+        Scalar(mapping, "kind") == AccountKind && Child(mapping, "metadata") is YamlMappingNode;
+
+    private static string OwnerOf(YamlNode root, YamlMappingNode part)
+    {
+        var owner = Mappings(root)
+            .Where(IsTyped)
+            .LastOrDefault(candidate => Mappings(candidate).Any(mapping => ReferenceEquals(mapping, part)));
+        return owner is null ? "an object without a kind" : $"{Scalar(owner, "kind")}/{ObjectName(owner)}";
+    }
+
+    private static string? ObjectName(YamlMappingNode mapping) =>
+        Child(mapping, "metadata") is YamlMappingNode metadata ? Scalar(metadata, "name") : null;
+
+    private static string Shown(string? accountName) => accountName is null ? "(no text)" : $"'{accountName}'";
+}
+
+/// <summary>A pod or a token Secret of the workload uses a ServiceAccount its release does not render.</summary>
+public sealed class WorkloadServiceAccountException(string message) : Exception(message);
