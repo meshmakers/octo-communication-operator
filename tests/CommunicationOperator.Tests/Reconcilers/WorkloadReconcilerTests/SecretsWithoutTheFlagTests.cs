@@ -106,6 +106,53 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
         await Assert.That(_helmValues.Single()).Contains(secretName);
     }
 
+    /// <summary>
+    ///     Pins: the values that run own code next to the broker password stay refused without the flag, for every kind.
+    /// </summary>
+    [Test]
+    [MethodDataSource(nameof(KindsThatGetTheBrokerPassword))]
+    public async Task OwnCodeThroughValuesYaml_IsRefusedWithoutTheFlag(string chartName, WorkloadTypeDto workloadType)
+    {
+        Options.BrokerPassword = BrokerPassword;
+        var workload = Workload(chartName, workloadType);
+
+        await AssertRefused(workload with { ValuesYaml = "livenessProbe:\n  exec:\n    command: [\"sh\", \"-c\", \"id\"]\n" },
+            "livenessProbe.exec.command");
+        await AssertRefused(workload with { ValuesYaml = "volumes:\n  - name: host\n    hostPath:\n      path: /\n" },
+            "volumes");
+        await AssertRefused(workload with { ValuesYaml = "volumeMounts:\n  - name: host\n    mountPath: /host\n" },
+            "volumeMounts");
+    }
+
+    /// <summary>Pins: the same through a ValueOverride.</summary>
+    [Test]
+    [MethodDataSource(nameof(KindsThatGetTheBrokerPassword))]
+    public async Task OwnCodeThroughAValueOverride_IsRefusedWithoutTheFlag(string chartName,
+        WorkloadTypeDto workloadType)
+    {
+        Options.BrokerPassword = BrokerPassword;
+        var deniedOverrides = new[]
+        {
+            Plain("livenessProbe.exec.command", "id"),
+            Plain("volumes", "[{\"name\":\"host\",\"hostPath\":{\"path\":\"/\"}}]"),
+            Plain("volumes[0].hostPath.path", "/"),
+            Plain("volumeMounts", "[{\"name\":\"host\",\"mountPath\":\"/host\"}]"),
+            Plain("volumeMounts[0].mountPath", "/host"),
+        };
+
+        foreach (var deniedOverride in deniedOverrides)
+        {
+            await AssertRefused(Workload(chartName, workloadType, deniedOverride), deniedOverride.Path);
+        }
+    }
+
+    public static IEnumerable<(string ChartName, WorkloadTypeDto WorkloadType)> KindsThatGetTheBrokerPassword() =>
+    [
+        ("octo-modbus-plug", WorkloadTypeDto.Adapter),
+        ("octo-mesh-adapter", WorkloadTypeDto.AdapterPool),
+        ("maco-app", WorkloadTypeDto.Application),
+    ];
+
     [Test]
     [Arguments("energy-community-app")]
     [Arguments("meshmakers-app")]
