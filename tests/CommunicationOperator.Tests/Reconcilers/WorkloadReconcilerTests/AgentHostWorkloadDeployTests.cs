@@ -167,17 +167,31 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task Deploy_AnAdapterMayStillReferenceOtherSecrets()
+    public async Task Deploy_AnAdapterThatReferencesAnotherReleasesSecret_IsRefusedByTheCheckOfEveryWorkload()
     {
-        // The check is for agent hosts only; adapters and applications keep their charts' behaviour.
         RenderWith(SecretKeyRefManifest("other-release-octo-secrets"));
 
-        await Reconciler.DeployAsync(Dto(type: WorkloadTypeDto.Adapter, receivesClusterSecrets: false),
-            CancellationToken.None);
+        await Assert.That(() => Reconciler.DeployAsync(
+                Dto(type: WorkloadTypeDto.Adapter, receivesClusterSecrets: false), CancellationToken.None))
+            .Throws<WorkloadSecretReferenceException>();
 
-        await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-            Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
+    }
+
+    [Test]
+    public async Task AbuseCase_HookRendersASecretUnderALongerReleaseName_IsRefusedByTheCheckOfEveryWorkload()
+    {
+        var hookSecret = $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {Release}-other\n";
+        RenderWith(SecretKeyRefManifest(WorkloadReconciler.SecretName(Release)),
+            [new HelmRenderedHook("templates/hook.yaml", hookSecret, ["pre-install"])]);
+
+        await Assert.That(() => Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<WorkloadSecretReferenceException>();
+
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default);
     }
 
     private static WorkloadDeployedDto Dto(string chartVersion = "1.0.0", bool isReconciliation = false,

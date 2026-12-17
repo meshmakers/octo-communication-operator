@@ -408,7 +408,8 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
     }
 
     private void EarlierReleaseLeftItsSecret() =>
-        Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret());
 
     [Test]
     public async Task UnreadableValuesYaml_IsRefused()

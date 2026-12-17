@@ -430,6 +430,9 @@ namespace is refused by design; the deployed charts (mesh, EDA, Loxone, finAPI, 
 meshmakers-app, voest-app, energy-community-app) reference only Secrets they render. Tests:
 `WorkloadSecretReferencesTests.cs`, `WorkloadReconcilerTests/SecretReferenceTests.cs`.
 
+An agent host passes both checks: its own (`AgentHostSecretReferences`) first, then this one, which also judges the
+Secrets its manifest and hooks render.
+
 **Operator Secrets stay with their workload.** The release manifest may not render a Secret whose name ends with
 `-octo-secrets` other than its own `{release}-octo-secrets`: such a name is another release's operator Secret, and helm
 would take it over. The operator itself writes, replaces and deletes `{release}-octo-secrets` only when the Secret it

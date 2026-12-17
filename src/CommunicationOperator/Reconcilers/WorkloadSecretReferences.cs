@@ -96,7 +96,7 @@ public static class WorkloadSecretReferences
 
         foreach (var document in stream.Documents)
         {
-            if (!WorkloadAllowList.IsPlainDocument(document.RootNode))
+            if (!WorkloadAllowList.IsPlainTree(document.RootNode))
             {
                 violations.Add($"{label} holds a document that is no plain tree (merge key, tag, repeated key or too large)");
                 continue;
