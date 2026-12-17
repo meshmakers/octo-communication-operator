@@ -406,6 +406,16 @@ public static class WorkloadAllowList
     }
 
     /// <summary>
+    /// True when <paramref name="node"/> is a tree the Kubernetes YAML decoder reads exactly as YAMLDotNet does (see the
+    /// private overload). Also used by <see cref="AgentHostSecretReferences"/> (AB#11118).
+    /// </summary>
+    internal static bool IsPlainTree(YamlNode node)
+    {
+        var count = 0;
+        return IsPlainTree(node, 0, ref count);
+    }
+
+    /// <summary>
     /// True when the tree has only untagged text keys, each once per mapping, no merge key, no explicit value tag
     /// other than <c>!!str</c>, and stays within the size limits. YAMLDotNet resolves aliases to the anchored node, so
     /// an alias is walked like a copy; a merge key (<c>&lt;&lt;</c>) is applied by the Kubernetes YAML decoder but not

@@ -33,6 +33,17 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     // service returns early without building a client).
     private IOperatorHubClient? _client;
 
+    // AB#11118: completed once the current connection ran RegisterOperatorAsync and declared its workload kinds
+    // (also when that failed). A DeploymentSite CR reconcile registers its site through RegisterDeploymentSiteAsync,
+    // and the controller replays the site's queued workloads on that registration; registered before the
+    // declaration, the controller would take this operator for one without agent host support. So the CR path waits
+    // here, and so does the registration retry loop. Replaced by a pending gate when a connection is created and at the
+    // start of every connect callback, before the callback resets the registration state.
+    private volatile TaskCompletionSource _workloadTypesDeclared = NewDeclarationGate();
+
+    // The host's stopping token, set at the start of ExecuteAsync; ends a held CR-path registration on shutdown.
+    private CancellationToken _stoppingToken = CancellationToken.None;
+
     // Latches to 1 the first time a controller rejects
     // ReportWorkloadDeploymentProgressAsync with HubException (older
     // controller build that does not implement the method). Subsequent calls
@@ -93,7 +104,8 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
     public bool IsConnected => _client?.IsAlive ?? false;
 
     /// <inheritdoc />
-    public async Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId)
+    public async Task<bool> RegisterDeploymentSiteAsync(string tenantId, string deploymentSiteRtId,
+        CancellationToken cancellationToken = default)
     {
         var client = _client;
         if (client == null || !client.IsAlive)
@@ -103,6 +115,11 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 tenantId, deploymentSiteRtId);
             return false;
         }
+        if (!await WaitForWorkloadTypeDeclarationAsync(tenantId, deploymentSiteRtId, cancellationToken))
+        {
+            return false;
+        }
+
         try
         {
             await client.RegisterDeploymentSiteAsync(tenantId, deploymentSiteRtId);
@@ -234,6 +251,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _stoppingToken = stoppingToken;
         if (string.IsNullOrWhiteSpace(_options.CommunicationControllerUri))
         {
             _logger.LogWarning(
@@ -253,6 +271,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         };
 
         var client = _clientFactory.Create(clientOptions, this);
+        _workloadTypesDeclared = NewDeclarationGate();
         _client = client;
 
         var onReconnect = async (bool isReconnect) =>
@@ -264,6 +283,18 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // connection but fails now would otherwise keep a stale
             // IsRegistered=true and be invisible to the periodic retry loop.
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();
+
+            // Hold the CR-path registrations (RegisterDeploymentSiteAsync) and the registration retry loop until this
+            // connection declared its workload kinds. The gate of the first connect is the pending one set when the
+            // client was created; on a reconnect the previous connection's gate is completed, so a new pending one
+            // replaces it here - before the reset below, so a retry tick never sees a reset site and a completed gate.
+            var declaration = _workloadTypesDeclared;
+            if (declaration.Task.IsCompleted)
+            {
+                declaration = NewDeclarationGate();
+                _workloadTypesDeclared = declaration;
+            }
+
             deploymentSiteService.ResetRegistrationState();
 
             // Declare our mode to the controller so it can validate that we
@@ -271,6 +302,20 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // → Cloud, edge op → Edge). Without this declaration the
             // controller treats us as legacy and skips enforcement.
             var deployedDeploymentSites = (await client.RegisterOperatorAsync(_options.AutoManageDeploymentSites)).ToArray();
+
+            // Before any deployment site registers (its registration replays queued workloads), on this
+            // callback's replay below and on the CR path held above: tell the controller which workload kinds
+            // this operator deploys with their own handling, so it never sends one this build would deploy as
+            // another kind. An older controller without the method is no failure (see the method).
+            await DeclareSupportedWorkloadTypesAsync(client);
+
+            // Released only after both calls succeeded. When RegisterOperatorAsync or the declaration throws, the
+            // gate stays pending: the retry loop skips its ticks and a CR-path registration waits until the next
+            // callback run (which reuses this pending gate, above) declared, or is deferred after
+            // DeclarationWaitTimeout or when its reconcile or the host stops. No site registers on a connection that
+            // did not declare its workload kinds.
+            declaration.TrySetResult();
+
             if (_options.AutoManageDeploymentSites)
             {
                 _logger.LogInformation("Registered with controller as central operator, {DeploymentSiteCount} deployed Cloud deployment sites to manage",
@@ -510,11 +555,25 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 continue;
             }
 
+            if (!IsWorkloadTypeDeclarationCompleted)
+            {
+                // AB#11118: the current connection has not declared its workload kinds yet (its connect callback is still running, or
+                // its RegisterOperatorAsync or declaration failed). A registration replays the site's queued workloads, so it must not reach the
+                // controller before the declaration; the connect callback registers every owned site after it.
+                continue;
+            }
+
             var deploymentSiteService = _serviceProvider.GetRequiredService<IDeploymentSiteService>();
             var now = DateTimeOffset.UtcNow;
             foreach (var deploymentSite in deploymentSiteService.GetDeploymentSites()
                          .Where(p => !p.IsRegistered && p.NextRegistrationAttempt <= now))
             {
+                if (!IsWorkloadTypeDeclarationCompleted)
+                {
+                    // A reconnect started while this tick ran: leave the rest to that connect callback.
+                    break;
+                }
+
                 var tenantId = deploymentSite.Entity.Spec.TenantId;
                 var deploymentSiteRtId = deploymentSite.Entity.Spec.DeploymentSiteRtId;
                 var failuresBefore = deploymentSite.ConsecutiveRegistrationFailures;
@@ -883,6 +942,94 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                     "Controller does not accept ReportWorkloadScaleStatusAsync — scale acks are dropped. Upgrade the controller to enable the on-demand lifecycle state machine.");
             }
         }
+    }
+
+    /// <summary>
+    /// The workload kinds this operator declares to the controller: <see cref="WorkloadReconciler.SupportedWorkloadTypes"/>,
+    /// the same list the reconciler's deploy gate checks, so the declaration and the gate cannot drift apart.
+    /// </summary>
+    internal static IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes => WorkloadReconciler.SupportedWorkloadTypes;
+
+    /// <summary>How long a CR-path registration waits for the declaration of the current connection.</summary>
+    internal TimeSpan DeclarationWaitTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    private static TaskCompletionSource NewDeclarationGate() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Waits until the current connection declared its workload kinds (AB#11118). After
+    /// <see cref="DeclarationWaitTimeout"/> the registration is deferred (false): the site stays unregistered and the
+    /// connect callback's replay or the retry loop registers it after the declaration.
+    /// </summary>
+    private async Task<bool> WaitForWorkloadTypeDeclarationAsync(string tenantId, string deploymentSiteRtId,
+        CancellationToken cancellationToken)
+    {
+        var declaration = _workloadTypesDeclared.Task;
+        if (declaration.IsCompleted)
+        {
+            return true;
+        }
+
+        // The hold ends with the caller's reconcile and with the host's shutdown, not only after the timeout.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stoppingToken);
+        try
+        {
+            await declaration.WaitAsync(DeclarationWaitTimeout, linked.Token);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogDebug(
+                "Workload kinds not declared on the operator-hub connection yet; deferring RegisterDeploymentSiteAsync for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} (will be replayed after the declaration)",
+                tenantId, deploymentSiteRtId);
+            return false;
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            _logger.LogDebug(
+                "Canceled while waiting for the workload kind declaration; deferring RegisterDeploymentSiteAsync for tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId} (will be replayed after the declaration)",
+                tenantId, deploymentSiteRtId);
+            return false;
+        }
+    }
+
+    /// <summary>True once the current connection declared its workload kinds (an older controller without the method counts as declared).</summary>
+    private bool IsWorkloadTypeDeclarationCompleted => _workloadTypesDeclared.Task.IsCompleted;
+
+    /// <summary>
+    /// Declares <see cref="SupportedWorkloadTypes"/> on the current connection. Only a controller that pre-dates the
+    /// method counts as declared: SignalR answers its missing hub method with a <see cref="HubException"/> whose message
+    /// carries <c>Method does not exist.</c> or <c>Unknown hub method</c> (<see cref="IsMissingHubMethod"/>); that is
+    /// logged and the registration goes on (such a controller sends no agent host either). Every other
+    /// <see cref="HubException"/> - a server-side failure of a current controller's handler arrives as one too - and
+    /// every other failure propagates like a failed <c>RegisterOperatorAsync</c>, so the declaration gate stays pending.
+    /// </summary>
+    internal async Task DeclareSupportedWorkloadTypesAsync(IOperatorHubClient client)
+    {
+        try
+        {
+            await client.DeclareSupportedWorkloadTypesAsync(SupportedWorkloadTypes);
+            _logger.LogInformation("Declared supported workload types to the controller: {WorkloadTypes}",
+                string.Join(", ", SupportedWorkloadTypes));
+        }
+        catch (HubException ex) when (IsMissingHubMethod(ex))
+        {
+            _logger.LogWarning(ex,
+                "Controller does not accept DeclareSupportedWorkloadTypesAsync; it treats this operator as supporting adapters, applications and adapter pools only. Upgrade the controller to deploy agent hosts.");
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="exception"/> is SignalR's answer to a hub method the server does not have: the
+    /// binding failure <c>Failed to invoke '…' due to an error on the server. HubException: Method does not exist.</c>
+    /// or the dispatcher's <c>Unknown hub method '…'</c> (AB#11118). Any other server-side error is a real failure.
+    /// </summary>
+    internal static bool IsMissingHubMethod(HubException exception)
+    {
+        var message = exception.Message;
+        return message.Contains("HubException: Method does not exist.", StringComparison.Ordinal) ||
+               message.Equals("Method does not exist.", StringComparison.Ordinal) ||
+               message.StartsWith("Unknown hub method '", StringComparison.Ordinal);
     }
 
     /// <summary>Hub handler: queues the undeploy behind the earlier commands of the release (AB#10423).</summary>

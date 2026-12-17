@@ -11,7 +11,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     probes, volumes, annotations, other secrets, cluster dependencies and service URIs come from the chart and the
 ///     operator's cluster context alone. Charts render some of these values unquoted, so a scalar key takes only a
 ///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
-///     secret, repository or helm run. Workloads without cluster secrets are not judged.
+///     secret, repository or helm run. Workloads without cluster secrets are not judged, nor
+///     is an agent host, which gets none whatever its flag says.
 /// </summary>
 public static class WorkloadTenantValueKeys
 {
@@ -52,7 +53,9 @@ public static class WorkloadTenantValueKeys
     /// <summary>Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.</summary>
     public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload)
     {
-        if (!workload.ReceivesClusterSecrets)
+        var getsClusterSecrets = workload.ReceivesClusterSecrets &&
+                                 WorkloadReconciler.MayReceiveOperatorSecrets(workload.WorkloadType);
+        if (!getsClusterSecrets)
         {
             return [];
         }
