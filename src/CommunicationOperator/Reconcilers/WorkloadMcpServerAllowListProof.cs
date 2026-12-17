@@ -48,7 +48,7 @@ public static class WorkloadMcpServerAllowListProof
         }
 
         var renderedSourceKeys = rule == ChartRule.MayRender
-            ? RenderedSourceKeys(rendered)
+            ? RenderedEnvironmentSources.Keys(rendered)
             : new HashSet<string>();
         var manifestContainerCount = 0;
         foreach (var (kind, name, podSpec, isHook) in WorkloadWriteModeBound.PodSpecs(rendered, violations))
@@ -118,7 +118,7 @@ public static class WorkloadMcpServerAllowListProof
             yield return $"has no {EnvironmentVariable}";
         }
 
-        if (Child(container, "envFrom") is not YamlSequenceNode environmentSources)
+        if (Child(container, "envFrom") is not YamlSequenceNode)
         {
             yield break;
         }
@@ -129,71 +129,9 @@ public static class WorkloadMcpServerAllowListProof
             yield break;
         }
 
-        foreach (var source in environmentSources.Children.OfType<YamlMappingNode>())
+        foreach (var source in RenderedEnvironmentSources.Carrying(container, renderedSourceKeys, BindsToTheAllowList))
         {
-            var prefix = Scalar(source, "prefix") ?? string.Empty;
-            var sourceReference = SourceReference(source);
-            if (sourceReference == null)
-            {
-                continue;
-            }
-
-            var keyPrefix = sourceReference + "/";
-            var carriesTheList = renderedSourceKeys.Any(sourceKey =>
-                sourceKey.StartsWith(keyPrefix, StringComparison.Ordinal) &&
-                BindsToTheAllowList(prefix + sourceKey[keyPrefix.Length..]));
-            if (carriesTheList)
-            {
-                yield return $"reads envFrom {sourceReference}, which carries the list";
-            }
+            yield return $"reads envFrom {source}, which carries the list";
         }
-    }
-
-    private static string? SourceReference(YamlMappingNode source)
-    {
-        foreach (var (referenceKey, kind) in new[] { ("configMapRef", "ConfigMap"), ("secretRef", "Secret") })
-        {
-            if (Child(source, referenceKey) is YamlMappingNode reference)
-            {
-                return $"{kind} '{Scalar(reference, "name")}'";
-            }
-        }
-
-        return null;
-    }
-
-    private static HashSet<string> RenderedSourceKeys(HelmRenderedRelease rendered)
-    {
-        var sourceKeys = new HashSet<string>(StringComparer.Ordinal);
-        var createdObjects = rendered.DeployedHooks.Select(hook => hook.Manifest).Prepend(rendered.Manifest)
-            .SelectMany(manifest => RenderedManifestDocuments.Read(manifest).Roots)
-            .Where(WorkloadAllowList.IsPlainTree)
-            .SelectMany(RenderedManifestDocuments.CreatedObjects);
-        foreach (var root in createdObjects)
-        {
-            var kind = Scalar(root, "kind");
-            if (kind is not ("ConfigMap" or "Secret"))
-            {
-                continue;
-            }
-
-            var sourceName = Child(root, "metadata") is YamlMappingNode metadata
-                ? Scalar(metadata, "name")
-                : null;
-            foreach (var section in new[] { "data", "stringData" })
-            {
-                if (Child(root, section) is not YamlMappingNode entries)
-                {
-                    continue;
-                }
-
-                foreach (var key in entries.Children.Keys.OfType<YamlScalarNode>())
-                {
-                    sourceKeys.Add($"{kind} '{sourceName}'/{key.Value}");
-                }
-            }
-        }
-
-        return sourceKeys;
     }
 }
