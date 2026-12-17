@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -12,7 +13,11 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// </summary>
 internal static class RenderedManifestDocuments
 {
-    private const string Separator = "---";
+    private const string SeparatorStart = "---";
+
+    // Kubernetes keeps the first such line as text of the document, where "---#" or "---" with another blank is a key.
+    private static readonly Regex SeparatorLine = new(@"^---(?:[ \t]+#.*|[ \t]*)\z", RegexOptions.CultureInvariant);
+
     private const char ByteOrderMark = '\uFEFF';
     private const char FirstNonCharacter = '\uFFFE';
 
@@ -36,7 +41,7 @@ internal static class RenderedManifestDocuments
 
         if (!TrySplit(manifest.Replace("\r\n", "\n"), out var parts))
         {
-            return Unreadable("a line that begins with --- holds more than a comment");
+            return Unreadable("a line that begins with --- is no separator (only spaces or tabs may follow, then a comment)");
         }
 
         var roots = new List<YamlNode>();
@@ -128,13 +133,12 @@ internal static class RenderedManifestDocuments
         var firstLineIndex = 0;
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
-            if (!lines[lineIndex].StartsWith(Separator, StringComparison.Ordinal))
+            if (!lines[lineIndex].StartsWith(SeparatorStart, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var textBehindSeparator = lines[lineIndex][Separator.Length..].Trim();
-            if (textBehindSeparator.Length > 0 && textBehindSeparator[0] != '#')
+            if (!SeparatorLine.IsMatch(lines[lineIndex]))
             {
                 return false;
             }

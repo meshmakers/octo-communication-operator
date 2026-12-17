@@ -245,10 +245,14 @@ internal sealed class RenderedManifestSubset
             return new Refusal(index, "an unquoted key with an indicator, a tab or a line break");
         }
 
-        return BooleanWord.IsMatch(key) || NullOrMergeWord.IsMatch(key) || NumberWord.IsMatch(key)
+        return BooleanWord.IsMatch(key) || NullOrMergeWord.IsMatch(key) || IsNumber(key)
             ? new Refusal(index, "an unquoted key that is a boolean, a number, null or a merge key")
             : null;
     }
+
+    // go-yaml removes every "_" before it reads a number.
+    private static bool IsNumber(string key) =>
+        NumberWord.IsMatch(key) || NumberWord.IsMatch(key.Replace("_", string.Empty));
 
     private Refusal? JudgePlainValue(Scalar scalar, int index)
     {
