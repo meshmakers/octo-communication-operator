@@ -54,7 +54,7 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyDictionary<string, string>>(setValues => expected == null
                 ? !setValues.ContainsKey(AllowListPath)
                 : setValues.ContainsKey(AllowListPath) && setValues[AllowListPath] == expected),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
 
     [Test]
     [Arguments(null, "")]

@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -136,6 +137,11 @@ public static class WorkloadAllowList
 
         return violations;
     }
+
+    /// <summary>The dry run names only the chart's own <c>crds/</c> files, so those of its sub-charts are judged apart.</summary>
+    public static WorkloadAllowListViolation SubChartCrdsViolation(string? chartName) =>
+        new(ClusterScopedChartsRule,
+            $"a sub-chart of chart '{chartName?.Trim()}' ships crds/ files, and may not create cluster-scoped objects");
 
     /// <summary>True when (repository, chart) is on <c>ClusterScopedCharts</c>, compared after normalisation.</summary>
     public static bool IsClusterScopedAllowed(string? repositoryUrl, string? chartName, WorkloadAllowListOptions options)
@@ -453,15 +459,10 @@ public static class WorkloadAllowList
         }
     }
 
-    // By key text, not by YamlScalarNode equality (which includes the tag); IsPlainTree has refused tagged and
-    // repeated keys before any lookup.
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.FirstOrDefault(c => c.Key is YamlScalarNode k && string.Equals(k.Value, key, StringComparison.Ordinal)).Value;
-
     private static string? ScalarText(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar && !IsNullScalar(scalar) ? scalar.Value : null;
 
-    private static bool IsNullScalar(YamlScalarNode scalar) =>
+    internal static bool IsNullScalar(YamlScalarNode scalar) =>
         scalar.Value == null ||
         (scalar.Style == YamlDotNet.Core.ScalarStyle.Plain && NullLiterals.Contains(scalar.Value, StringComparer.Ordinal)) ||
         (scalar.Style is not YamlDotNet.Core.ScalarStyle.Plain && scalar.Value.Length == 0);

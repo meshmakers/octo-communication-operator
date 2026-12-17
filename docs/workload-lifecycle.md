@@ -304,8 +304,10 @@ Details of every gate: [reconcilers.md](reconcilers.md#helm-workload-reconciliat
 `rbac.scope: cluster` (the default binding shape) nothing has to change — the ClusterRole already
 covers secrets and deployments in every namespace. With `rbac.scope: namespace` the Role is bound in
 the release namespace only, so a **distinct** platform namespace needs its own Role + RoleBinding
-there. The pre-flight issues no write requests, so a missing write grant surfaces during the real
-install, which `--rollback-on-failure` reverts.
+there. Its subject is the operator's own ServiceAccount (named like the operator, default
+`communication-operator`) in the operator's namespace, never `default`. The pre-flight issues no
+write requests, so a missing write grant surfaces during the real install, which
+`--rollback-on-failure` reverts.
 
 Tests: `Reconcilers/WorkloadReconcilerTests/PlatformNamespaceTests` (routing, plus the
 tenant-workload cases that pin the one-namespace assumption as *unchanged* for Adapter and

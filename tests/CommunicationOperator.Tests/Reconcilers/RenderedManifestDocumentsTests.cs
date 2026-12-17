@@ -60,7 +60,9 @@ internal class RenderedManifestDocumentsTests
         () => "\uFEFFdata: {}\n",
         () => "\uFEFF---\n",
         () => "---x\n",
-        () => "----\n"
+        () => "----\n",
+        () => "---#: '\n",
+        () => "---\u00A0\n"
     ];
 
     [Test]

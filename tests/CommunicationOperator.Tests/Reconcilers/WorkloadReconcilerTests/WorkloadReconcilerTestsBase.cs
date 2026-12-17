@@ -55,6 +55,9 @@ internal abstract class WorkloadReconcilerTestsBase
     protected WorkloadReconcilerTestsBase()
     {
         Helm = Substitute.For<IHelmRunner>();
+        Helm.PullAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => $"/pulled/{call.ArgAt<string>(0)}-{call.ArgAt<string>(1)}.tgz");
+        Helm.ShowCrdsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(string.Empty);
         // Default: the dry run renders one container with the cluster's (empty) MCP server allow-list and no chart
         // version of its own, so the deploy installs the workload's version and every rendered-release proof passes.
         Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),

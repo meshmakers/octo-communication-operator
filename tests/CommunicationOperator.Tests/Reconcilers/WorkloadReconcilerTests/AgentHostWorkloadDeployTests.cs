@@ -163,7 +163,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
             DeploymentSiteNamespace, Arg.Any<IReadOnlyList<string>>(),
-            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -224,7 +224,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
             DeploymentSiteNamespace, Arg.Any<IReadOnlyList<string>>(),
-            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -235,7 +235,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
         var valuesText = new List<string>();
         Helm.When(h => h.UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>()))
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>()))
             .Do(call => valuesText.AddRange(call.ArgAt<IReadOnlyList<string>>(4).Select(File.ReadAllText)));
 
         await Reconciler.DeployAsync(Dto(), CancellationToken.None);
@@ -263,7 +263,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "0.9.1",
             Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -277,7 +277,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => set["replicaCount"] == "1"), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -351,7 +351,7 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
                     CancellationToken.None);
                 await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
                     Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(),
-                    Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+                    Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
             }
             else
             {
