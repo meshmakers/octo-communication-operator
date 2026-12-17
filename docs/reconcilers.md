@@ -630,6 +630,34 @@ helm does not notice.
 Tests: `RenderedManifestDocumentsTests.cs` (documents, hooks), `RenderedManifestFormsTests.cs` (forms),
 `QuotedManifestKeysTests.cs` (quoted keys).
 
+### What the mode checks judge
+
+`WorkloadWriteModeBound` (write mode, type roles mode, read guard) and `WorkloadMcpServerAllowListProof` judge the same
+containers: the `containers` list of every mapping that has one, in the manifest and in every hook except test hooks. The
+kind does not matter, so a ReplicationController or a custom resource with a pod template counts like a Deployment. A list
+item without its own apiVersion and kind refuses the release, as in `WorkloadSecretReferences`.
+
+| Setting | Variables that are held to the cluster's value |
+|---|---|
+| The three modes | Every name the adapter binds to the setting: any case, `__` or `:`, with the prefix `OCTO_`, `DOTNET_` or `ASPNETCORE_` or without one. Each has to reach the bound, also next to the exact name, because the order in which .NET applies them is not defined for all of them. Under `Enforce` the exact name has to be there as well. |
+| The MCP server list | `OCTO_ADAPTER__MCPSERVERALLOWLIST` in any case, with `__` or `:`. The adapter reads the list from that variable only. |
+
+A variable from `valueFrom` is refused. So is an `envFrom` source that the release renders and that carries one of these
+names, prefix included.
+
+Known limitations:
+
+- Init containers are not judged. They are helpers that run no engine and carry none of the variables, so a cluster in
+  `Enforce`, where every container has to carry the mode, would refuse every chart with one.
+- An `envFrom` source the release does not render is unknown to the operator. It is refused where the rules above refuse
+  `envFrom` as such (a container without the mode variable; the list on a chart that hosts the MCP nodes), otherwise it
+  is not reported.
+- The checks read environment variables only. A setting in `command` or `args` or in a mounted configuration file is not
+  judged.
+
+Tests: `ModeCheckCoverageTests.cs` (objects and names), `RenderedAdapterChartTests.cs` (the output of `helm template` for
+the octo-mesh-adapter chart).
+
 ## Workload Allow-List: the Operator's Second Gate
 
 AB#10274 piece C. The communication controller checks the values a tenant sets (pieces B and D, controller
