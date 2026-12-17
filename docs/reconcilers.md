@@ -378,7 +378,8 @@ Everything else (image, probes, volumes, annotations, `secrets`, `clusterDepende
 alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key (never a
 value) and becomes the workload's deploy status. A `ValuesYaml` that is no YAML (duplicate keys included), no mapping,
 deeper than 32 levels or larger than 10,000 nodes after its aliases are followed is refused too; the limit is checked
-before anything walks the aliases, so an alias bomb cannot exhaust the shared operator. Merge keys (`<<`), aliases,
+on the parser events before the tree is built, and again before anything walks the aliases, so neither deep nesting nor
+an alias bomb can exhaust the shared operator. Merge keys (`<<`), aliases,
 quoted dotted keys and further documents are judged by the keys they produce. An explicit tag other than `!!str`,
 `!!int`, `!!map` or `!!seq` (on a key or a value) is refused: the check reads the raw text of a scalar, while helm
 decodes the tag, so `!!binary` would hand helm a multi-line string the check had read as a plain word. The check runs right after the
