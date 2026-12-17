@@ -170,7 +170,8 @@ returns a strict subdomain segment (lowercase, `[a-z0-9-]`, dashes collapsed, ca
 default for parity with Helm's release-name limit). `K8sNaming.LabelValue` keeps the laxer label
 alphabet (also allows `_` and `.`, returns `"unknown"` for empty input, capped at 63).
 `WorkloadReconciler.ReleaseName` / `SanitizeLabelValue` are thin delegates so both call sites stay in
-lockstep. The operator-owned `{release}-octo-secrets` Secret carries the labels `octo-mesh.meshmakers.io/tenant`,
+lockstep. The operator-owned Secret (`{release}-octo-secrets`, or a random name for a workload with cluster secrets, see
+[reconcilers.md](reconcilers.md#operator-secret-of-a-workload-with-cluster-secrets)) carries the labels `octo-mesh.meshmakers.io/tenant`,
 `/deployment-site-rt-id`, `/workload-rt-id` and `/managed-by`, plus the annotation
 `octo-mesh.meshmakers.io/workload-name` with the display name.
 
@@ -279,7 +280,7 @@ the owner reference and logs why, once per deploy.
 
 **2. Owner references.** For a pool, `DeployAsync` resolves an owner reference to the CR
 `{tenantId}-{deploymentSiteRtId}` (`DeploymentSiteManager.GetCrName`, shared so both call sites cannot
-drift) and puts it on the operator-owned `{release}-octo-secrets` Secret and — **after** the real
+drift) and puts it on the operator-owned Secret of the release and — **after** the real
 install, because helm creates them — on the release's Deployments. Deleting the tenant deletes the
 CR and Kubernetes takes the pool with it, which is the safety net behind the controller's undeploy
 cascade for the cases where that cascade cannot run. Every step is best effort: a missing CR, a

@@ -65,6 +65,8 @@ internal abstract class WorkloadReconcilerTestsBase
                 "          env:\n" + McpServerAllowListEnvironmentEntry(),
                 []));
         Gateway = Substitute.For<IDeploymentSiteKubernetesGateway>();
+        Gateway.ListSecretMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Array.Empty<k8s.Models.V1ObjectMeta>());
         Diagnostics = Substitute.For<IWorkloadDiagnosticsCollector>();
         // Default: collector returns nothing, so a HelmException from the
         // real install propagates verbatim without enrichment. Individual

@@ -28,7 +28,7 @@ internal class WorkloadSecretReferencesTests
     [Arguments("      containers:\n        - name: app\n      volumes:\n        - name: v\n          projected:\n            sources:\n              - secret:\n                  name: octo-mesh-backend\n")]
     public async Task ASecretOutsideTheRelease_IsRefused(string podSpecYaml)
     {
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -43,7 +43,7 @@ internal class WorkloadSecretReferencesTests
             "      imagePullSecrets:\n        - name: registry\n";
         var ownSecretDocument = "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secrets\n";
 
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, ownSecretDocument), ReleaseName, ReleaseNamespace);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, ownSecretDocument), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations).IsEmpty();
     }
@@ -57,7 +57,7 @@ internal class WorkloadSecretReferencesTests
             ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -69,7 +69,7 @@ internal class WorkloadSecretReferencesTests
     public async Task APodSpecInAnyObjectOrListItem_IsJudged(string manifest)
     {
         var violations = WorkloadSecretReferences.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
-            ReleaseName, ReleaseNamespace);
+            ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -82,7 +82,7 @@ internal class WorkloadSecretReferencesTests
     {
         var podSpecYaml = "      containers:\n        - name: app\n" + containerYaml;
 
-        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, ReleaseNamespace);
+        var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsGreaterThanOrEqualTo(1);
     }
@@ -97,7 +97,7 @@ internal class WorkloadSecretReferencesTests
             ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(2);
     }
@@ -114,7 +114,7 @@ internal class WorkloadSecretReferencesTests
             $"\n---\napiVersion: {apiVersion}\nkind: Secret\nmetadata:\n  name: octo-mesh-backend\n{namespaceLine}";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, foreignSecretDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -129,7 +129,7 @@ internal class WorkloadSecretReferencesTests
 
         var violations = WorkloadSecretReferences.Violations(
             Release("      containers:\n        - name: app\n", hooks: [foreignHook, ownHook]), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -144,7 +144,7 @@ internal class WorkloadSecretReferencesTests
             "    apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -161,7 +161,7 @@ internal class WorkloadSecretReferencesTests
             "  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: octo-mesh-backend\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, decoyDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -178,7 +178,7 @@ internal class WorkloadSecretReferencesTests
             "      containers:\n        - name: app\n          envFrom:\n            - secretRef:\n                name: octo-mesh-backend\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, secretDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -193,7 +193,7 @@ internal class WorkloadSecretReferencesTests
             "      - apiVersion: v1\n        kind: Secret\n        metadata:\n          name: octo-mesh-backend\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, nestedListDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -207,7 +207,7 @@ internal class WorkloadSecretReferencesTests
             "\n---\napiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Secret\n    metadata:\n      name: app-secrets\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, listDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations).IsEmpty();
     }
@@ -219,7 +219,7 @@ internal class WorkloadSecretReferencesTests
             $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {ReleaseName}x-octo-secrets\n", ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -234,13 +234,15 @@ internal class WorkloadSecretReferencesTests
             $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {hookSecretName}\n", ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
 
     [Test]
-    public async Task AHookSecretUnderACutReleaseNameThatIsAnotherOperatorSecret_IsRefused()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AHookSecretUnderACutReleaseNameThatIsAnotherOperatorSecret_IsRefused(bool hasRandomSecretName)
     {
         const string victimTenantId = "salzburg-energy";
         const string victimWorkloadRtId = "65d5c447b420da3fb12381b1";
@@ -249,11 +251,15 @@ internal class WorkloadSecretReferencesTests
             WorkloadReconciler.SecretName(WorkloadReconciler.ReleaseName(victimTenantId, victimWorkloadRtId));
         var attackerTenantId = victimOperatorSecretName + "-x";
         var attackerReleaseName = WorkloadReconciler.ReleaseName(attackerTenantId, attackerWorkloadRtId);
+        var operatorSecretName = hasRandomSecretName
+            ? OperatorSecretName.NewRandom(attackerReleaseName)
+            : WorkloadReconciler.SecretName(attackerReleaseName);
         var hook = new HelmRenderedHook("templates/a.yaml",
             $"apiVersion: v1\nkind: Secret\nmetadata:\n  name: {attackerReleaseName}\n", ["pre-install"]);
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", hooks: [hook]), attackerReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", hooks: [hook]), attackerReleaseName,
+            operatorSecretName, ReleaseNamespace);
 
         await Assert.That(attackerReleaseName).IsEqualTo(victimOperatorSecretName);
         await Assert.That(violations.Count).IsEqualTo(1);
@@ -271,7 +277,7 @@ internal class WorkloadSecretReferencesTests
         var secretDocument = $"\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: {renderedSecretName}\n";
 
         var violations = WorkloadSecretReferences.Violations(Release(podSpecYaml, secretDocument), ReleaseName,
-            ReleaseNamespace);
+            OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsGreaterThanOrEqualTo(1);
         await Assert.That(violations.Any(violation => violation.Contains("operator Secret"))).IsTrue();
@@ -283,7 +289,7 @@ internal class WorkloadSecretReferencesTests
         var secretDocument = "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: t1-other-octo-secrets\n";
 
         var violations = WorkloadSecretReferences.Violations(
-            Release("      containers:\n        - name: app\n", secretDocument), ReleaseName, ReleaseNamespace);
+            Release("      containers:\n        - name: app\n", secretDocument), ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
@@ -291,7 +297,7 @@ internal class WorkloadSecretReferencesTests
     [Test]
     public async Task NoRenderedRelease_IsRefused()
     {
-        var violations = WorkloadSecretReferences.Violations(null, ReleaseName, ReleaseNamespace);
+        var violations = WorkloadSecretReferences.Violations(null, ReleaseName, OwnOperatorSecret, ReleaseNamespace);
 
         await Assert.That(violations.Count).IsEqualTo(1);
     }
