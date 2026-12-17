@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -18,7 +19,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///         </item>
 ///         <item>bound <c>Enforce</c>: every container must carry the literal value <c>Enforce</c>.</item>
 ///     </list>
-///     Init containers run no engine and are not judged. A refused release is never installed.
+///     Containers of hooks are judged the same way, but prove nothing for a manifest without containers. Init containers
+///     run no engine and are not judged. A refused release is never installed.
 /// </summary>
 public static class WorkloadWriteModeBound
 {
@@ -107,8 +109,8 @@ public static class WorkloadWriteModeBound
             return violations;
         }
 
-        var containers = 0;
-        foreach (var (kind, name, podSpec) in PodSpecs(rendered.Manifest, violations))
+        var manifestContainerCount = 0;
+        foreach (var (kind, name, podSpec, isHook) in PodSpecs(rendered, violations))
         {
             if (Child(podSpec, "containers") is not YamlSequenceNode list)
             {
@@ -117,7 +119,7 @@ public static class WorkloadWriteModeBound
 
             foreach (var container in list.Children.OfType<YamlMappingNode>())
             {
-                containers++;
+                manifestContainerCount += isHook ? 0 : 1;
                 var containerName = Scalar(container, "name") ?? "?";
                 var where = $"{kind} '{name}', container '{containerName}'";
                 var verdict = Judge(container, boundRank, environmentVariable, rank, engineDefault);
@@ -129,7 +131,7 @@ public static class WorkloadWriteModeBound
             }
         }
 
-        if (containers == 0 && boundRank >= 2)
+        if (manifestContainerCount == 0 && boundRank >= 2)
         {
             violations.Add($"the release renders no container that carries {environmentVariable}, so the lower bound " +
                            $"{bound} cannot be proven");
@@ -169,32 +171,40 @@ public static class WorkloadWriteModeBound
         return rank(value) >= boundRank ? null : $"runs {environmentVariable}='{value}'";
     }
 
-    internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
-        List<string> violations)
+    internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec, bool IsHook)> PodSpecs(
+        HelmRenderedRelease rendered, List<string> violations)
     {
-        if (string.IsNullOrWhiteSpace(manifest))
+        foreach (var (kind, name, podSpec) in PodSpecs(rendered.Manifest, "manifest", violations))
         {
-            yield break;
+            yield return (kind, name, podSpec, false);
         }
 
-        var stream = new YamlStream();
-        try
+        foreach (var hook in rendered.DeployedHooks)
         {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            violations.Add("the rendered manifest cannot be read as YAML");
-            yield break;
-        }
-
-        foreach (var document in stream.Documents)
-        {
-            if (document.RootNode is not YamlMappingNode root)
+            foreach (var (kind, name, podSpec) in PodSpecs(hook.Manifest, $"hook {hook.Path}", violations))
             {
-                continue;
+                yield return (kind, name, podSpec, true);
             }
+        }
+    }
 
+    private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
+        string label, List<string> violations)
+    {
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
+        {
+            violations.Add($"the rendered {label} {documents.Problem}");
+        }
+
+        if (!documents.Roots.All(WorkloadAllowList.IsPlainTree))
+        {
+            violations.Add($"the rendered {label} holds a document that is no plain tree (merge key, tag, repeated key or too large)");
+        }
+
+        foreach (var root in documents.Roots.Where(WorkloadAllowList.IsPlainTree)
+                     .SelectMany(RenderedManifestDocuments.CreatedObjects))
+        {
             var kind = Scalar(root, "kind") ?? string.Empty;
             var name = Child(root, "metadata") is YamlMappingNode meta ? Scalar(meta, "name") ?? "?" : "?";
             YamlMappingNode? podSpec = kind switch
@@ -221,12 +231,6 @@ public static class WorkloadWriteModeBound
 
         return current;
     }
-
-    internal static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
-
-    internal static string? Scalar(YamlMappingNode mapping, string key) =>
-        Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
 }
 
 /// <summary>The rendered release does not run the cluster's lower bound of the default writer mode (AB#10093).</summary>
