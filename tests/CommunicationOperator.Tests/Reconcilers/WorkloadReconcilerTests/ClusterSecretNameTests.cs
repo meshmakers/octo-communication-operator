@@ -478,7 +478,8 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
 
     private async Task AssertNoLogAboveDebugContains(string randomPart)
     {
-        var loggedTexts = _logger.Entries.Where(entry => entry.Level > LogLevel.Debug).Select(entry => entry.Message);
+        var loggedTexts = _logger.TextsWithExceptions.Where(entry => entry.Level > LogLevel.Debug)
+            .Select(entry => entry.Text);
         await Assert.That(loggedTexts.Any(text => text.Contains(randomPart))).IsFalse();
     }
 }

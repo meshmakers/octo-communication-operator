@@ -894,9 +894,10 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
         {
             // Same rule as deploy/undeploy: one bad workload must not crash
             // the hub connection.
-            _logger.LogError(ex,
-                "Failed to scale workload '{WorkloadName}' for tenant '{TenantId}' to {Replicas} replica(s)",
-                workload.WorkloadName, workload.TenantId, workload.Replicas);
+            _logger.LogError(
+                "Failed to scale workload '{WorkloadName}' for tenant '{TenantId}' to {Replicas} replica(s): {Reason}",
+                workload.WorkloadName, workload.TenantId, workload.Replicas,
+                OperatorSecretName.Redact(ex.ToString()));
             success = false;
             statusMessage = ex.Message;
         }
