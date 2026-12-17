@@ -544,16 +544,12 @@ the chart renders, and Secret fields no pod spec reference covers (a CSI `nodePu
 ## Reading Rendered Output like Kubernetes
 
 Every check of a dry run judges text, and Kubernetes creates objects. `RenderedManifestDocuments` is the one
-place that turns the manifest or a hook into documents, for `WorkloadSecretReferences`, `AgentHostSecretReferences` and
-`WorkloadAllowList`. They read the manifest and every hook except test hooks; the agent host check reads test hooks too.
+place that turns the manifest or a hook into documents, for `WorkloadSecretReferences`, `AgentHostSecretReferences`,
+`WorkloadAllowList`, `WorkloadWriteModeBound` (write mode, type roles mode, read guard) and
+`WorkloadMcpServerAllowListProof`. They read the manifest and every hook except test hooks; the agent host check reads
+test hooks too. All of them look a key up by its text (`RenderedManifestKeys`), so a quoted key counts like a plain one.
 
-`WorkloadWriteModeBound` (write mode, type roles mode, read guard) and `WorkloadMcpServerAllowListProof` do not use this
-class yet: they follow in the next change. Until then they load the manifest themselves and judge neither hooks nor the
-objects of an `items` list. A manifest outside the subset below is still refused for every workload, by
-`WorkloadSecretReferences`, which runs after them. The depth and node limits protect a deploy completely only when all
-checks use this class, because these two can load a manifest before a check with the limits has refused it.
-
-**Invariant.** The checks that use this class see exactly the objects Kubernetes creates. Helm and Kubernetes read YAML with go-yaml, the
+**Invariant.** The checks see exactly the objects Kubernetes creates. Helm and Kubernetes read YAML with go-yaml, the
 operator with YAMLDotNet, and the two do not agree on all of YAML. So only the subset below is read, and everything else
 refuses the release before anything is written, in both allow-list modes, because `WorkloadSecretReferences` judges
 every workload. A new check of rendered output uses this class and never a `YamlStream` of its own.
@@ -619,13 +615,17 @@ helm 4.3.3 (699,824 generated and mutated texts, 222,585 of them accepted) and w
 A new version of YAMLDotNet, or a wider subset, needs a new comparison.
 
 An `items` list on any kind stands for its items: Kubernetes creates those, not the object around them. Each check
-expands it or does not count it, see the section of the check.
+expands it or does not count it, see the section of the check. The write mode, type roles, read guard and MCP server list
+checks judge every object of an `items` list, at any depth. They judge the containers of a hook like those of the
+manifest, so a hook Job of a mesh adapter has to carry the same variables; a hook alone proves nothing for a manifest
+without containers.
 
 A workload's `ValuesYaml` (`WorkloadTenantValueKeys`) is input for helm, not rendered output: helm merges the documents
 between its `---` lines, and the check judges every document YAMLDotNet finds, which includes those, also behind a NUL
 helm does not notice.
 
-Tests: `RenderedManifestDocumentsTests.cs` (documents, hooks), `RenderedManifestFormsTests.cs` (forms).
+Tests: `RenderedManifestDocumentsTests.cs` (documents, hooks), `RenderedManifestFormsTests.cs` (forms),
+`QuotedManifestKeysTests.cs` (quoted keys).
 
 ## Workload Allow-List: the Operator's Second Gate
 

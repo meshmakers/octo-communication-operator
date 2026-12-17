@@ -15,11 +15,20 @@ internal class RenderedManifestDocumentsTests
     private const string ReleaseNamespace = "octo";
     private const string OwnOperatorSecret = "t1-own-octo-secrets";
     private const string PlatformSecret = "octo-mesh-backend";
+    private const string ClusterValue = "https://mcp.example.test";
     private const string ConfigMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n";
     private const string Secret = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: " + PlatformSecret + "\n";
 
     private static readonly string PodReadingTheSecret = Deployment(
         $"          envFrom:\n            - secretRef:\n                name: {PlatformSecret}\n");
+
+    private static readonly string AdapterInEnforce = Deployment(
+        $"          env:\n            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: Enforce\n");
+
+    private static readonly string AdapterSwitchedOff = AdapterInEnforce.Replace("value: Enforce", "value: \"Off\"");
+
+    private static readonly string AdapterWithClusterList = Deployment(
+        $"          env:\n            - name: {WorkloadMcpServerAllowListProof.EnvironmentVariable}\n              value: {ClusterValue}\n");
 
     private static string Deployment(string containerLines) =>
         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n" +
@@ -36,6 +45,10 @@ internal class RenderedManifestDocumentsTests
     private static Task<IReadOnlyList<WorkloadAllowListViolation>> AllowListViolations(HelmRenderedRelease release) =>
         WorkloadAllowList.ManifestViolationsAsync(release, ReleaseNamespace, "https://charts.example.test", "app",
             new WorkloadAllowListOptions(), (_, _, _) => Task.FromResult<bool?>(true), CancellationToken.None);
+
+    private static string InAList(string listKind, string item) =>
+        $"apiVersion: v1\nkind: {listKind}\nmetadata:\n  name: envelope\nitems:\n  - " +
+        item.TrimEnd('\n').Replace("\n", "\n    ") + "\n";
 
     /// <summary>Text that starts a document for the YAML library and none for Kubernetes.</summary>
     public static IEnumerable<Func<string>> ForeignSeparators() =>
@@ -94,10 +107,13 @@ internal class RenderedManifestDocumentsTests
     [MethodDataSource(nameof(AmbiguousTexts))]
     public async Task TextTheReadersTakeDifferently_IsRefusedByEveryReader(string text)
     {
-        var release = Release(ConfigMap + "---\n" + ConfigMap + text);
+        var release = Release(AdapterInEnforce + "---\n" + ConfigMap + text);
 
         await Assert.That(SecretViolations(release)).IsNotEmpty();
         await Assert.That(AgentHostSecretReferences.Violations(release, ReleaseName, OwnOperatorSecret)).IsNotEmpty();
+        await Assert.That(WorkloadWriteModeBound.Violations(release, "Enforce")).IsNotEmpty();
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(release, ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender)).IsNotEmpty();
         var allowListRules = (await AllowListViolations(release)).Select(violation => violation.Rule);
         await Assert.That(allowListRules).Contains(WorkloadAllowList.RenderedManifestRule);
     }
@@ -121,6 +137,49 @@ internal class RenderedManifestDocumentsTests
     }
 
     [Test]
+    [MethodDataSource(nameof(ForeignSeparators))]
+    public async Task AnAdapterKubernetesDoesNotCreate_ProvesNoLowerBound(string separator)
+    {
+        var release = Release(ConfigMap + separator + AdapterInEnforce);
+
+        await Assert.That(WorkloadWriteModeBound.Violations(release, "Enforce")).IsNotEmpty();
+    }
+
+    [Test]
+    [MethodDataSource(nameof(ForeignSeparators))]
+    public async Task AnAdapterKubernetesDoesNotCreate_ProvesNoServerList(string separator)
+    {
+        var release = Release(ConfigMap + separator + AdapterWithClusterList);
+
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(release, ClusterValue)).IsNotEmpty();
+    }
+
+    [Test]
+    [Arguments("List")]
+    [Arguments("ConfigMap")]
+    public async Task AnAdapterInAList_IsHeldToTheLowerBound(string listKind)
+    {
+        var release = Release(AdapterInEnforce + "---\n" + InAList(listKind, AdapterSwitchedOff));
+
+        var violations = WorkloadWriteModeBound.Violations(release, "Enforce");
+
+        await Assert.That(violations).HasSingleItem();
+    }
+
+    [Test]
+    public async Task AnEnvironmentSourceInAList_IsSearchedForTheServerList()
+    {
+        var environmentSource = ConfigMap + $"data:\n  {WorkloadMcpServerAllowListProof.EnvironmentVariable}: other\n";
+        var pod = Deployment("          envFrom:\n            - configMapRef:\n                name: settings\n");
+
+        var violations = WorkloadMcpServerAllowListProof.Violations(
+            Release(pod + "---\n" + InAList("List", environmentSource)), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender);
+
+        await Assert.That(violations).HasSingleItem();
+    }
+
+    [Test]
     [Arguments("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\"}{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\"}")]
     [Arguments("{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\"}\napiVersion: v1\nkind: ConfigMap\n")]
     public async Task SeveralJsonObjectsInOneDocument_AreRefused(string hookManifest)
@@ -141,6 +200,59 @@ internal class RenderedManifestDocumentsTests
 
         await Assert.That(SecretViolations(Release(manifest))).IsEmpty();
         await Assert.That(SecretViolations(Release(manifest.Replace("\n", "\r\n")))).IsEmpty();
+    }
+
+    [Test]
+    public async Task AnAdapterInAHook_IsHeldToTheLowerBounds()
+    {
+        var typeRolesVariable = WorkloadWriteModeBound.TypeRolesEnvironmentVariable;
+        var readGuardVariable = WorkloadWriteModeBound.ReadGuardEnvironmentVariable;
+        var environment = new[] { WorkloadWriteModeBound.EnvironmentVariable, typeRolesVariable, readGuardVariable }
+            .Select(variable => $"            - name: {variable}\n              value: \"Off\"\n");
+        var release = Release(ConfigMap, Hook(Deployment("          env:\n" + string.Concat(environment))));
+
+        await Assert.That(WorkloadWriteModeBound.Violations(release, "AuditOnly")).HasSingleItem();
+        await Assert.That(WorkloadWriteModeBound.Violations(release, "AuditOnly", typeRolesVariable,
+            "dataPermissions.minimumTypeRolesMode")).HasSingleItem();
+        await Assert.That(WorkloadWriteModeBound.ReadGuardViolations(release, "Warn")).HasSingleItem();
+    }
+
+    [Test]
+    public async Task AnAdapterInAHook_IsHeldToTheServerList()
+    {
+        var hook = Hook(AdapterWithClusterList.Replace(ClusterValue, "https://other.example.test"));
+
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(Release(AdapterWithClusterList, hook), ClusterValue))
+            .HasSingleItem();
+    }
+
+    [Test]
+    public async Task AnEnvironmentSourceInAHook_IsSearchedForTheServerList()
+    {
+        var environmentSource = ConfigMap + $"data:\n  {WorkloadMcpServerAllowListProof.EnvironmentVariable}: other\n";
+        var pod = Deployment("          envFrom:\n            - configMapRef:\n                name: settings\n");
+
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(Release(pod, Hook(environmentSource)), ClusterValue,
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender)).HasSingleItem();
+    }
+
+    [Test]
+    public async Task AContainerInAHook_ProvesNothingForTheManifest()
+    {
+        await Assert.That(WorkloadWriteModeBound.Violations(Release(ConfigMap, Hook(AdapterInEnforce)), "Enforce"))
+            .HasSingleItem();
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(Release(ConfigMap, Hook(AdapterWithClusterList)),
+            ClusterValue)).HasSingleItem();
+    }
+
+    [Test]
+    public async Task ATestHook_IsNotJudged()
+    {
+        var testHook = new HelmRenderedHook("templates/tests/test.yaml", AdapterSwitchedOff, ["test"]);
+
+        await Assert.That(WorkloadWriteModeBound.Violations(Release(AdapterInEnforce, testHook), "Enforce")).IsEmpty();
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(Release(AdapterWithClusterList, testHook), ClusterValue))
+            .IsEmpty();
     }
 
     [Test]

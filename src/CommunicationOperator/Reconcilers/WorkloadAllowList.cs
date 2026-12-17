@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -452,11 +453,6 @@ public static class WorkloadAllowList
                 return true;
         }
     }
-
-    // By key text, not by YamlScalarNode equality (which includes the tag); IsPlainTree has refused tagged and
-    // repeated keys before any lookup.
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.FirstOrDefault(c => c.Key is YamlScalarNode k && string.Equals(k.Value, key, StringComparison.Ordinal)).Value;
 
     private static string? ScalarText(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar && !IsNullScalar(scalar) ? scalar.Value : null;

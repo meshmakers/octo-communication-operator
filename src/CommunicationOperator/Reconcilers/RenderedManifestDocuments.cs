@@ -72,6 +72,22 @@ internal static class RenderedManifestDocuments
         return new Result(roots, null);
     }
 
+    /// <summary>
+    ///     The objects Kubernetes creates from a document: any object with an <c>items</c> list, whatever its kind, stands
+    ///     for its items. Only for a root <see cref="WorkloadAllowList.IsPlainTree(YamlNode)" /> accepts.
+    /// </summary>
+    public static IEnumerable<YamlMappingNode> CreatedObjects(YamlNode root)
+    {
+        if (root is not YamlMappingNode mapping)
+        {
+            return [];
+        }
+
+        return RenderedManifestKeys.Child(mapping, "items") is YamlSequenceNode items
+            ? items.Children.SelectMany(CreatedObjects)
+            : [mapping];
+    }
+
     private static Result Unreadable(string reason) => new([], $"cannot be read as YAML: {reason}");
 
     private static Result UnreadableAt(int documentNumber, int lineNumber, string form) =>

@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -183,15 +184,6 @@ public static class AgentHostSecretReferences
             }
         }
     }
-
-    // By key text, not by YamlScalarNode equality (which includes the tag); IsPlainTree has refused tagged and
-    // repeated keys before any lookup.
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.FirstOrDefault(c =>
-            c.Key is YamlScalarNode k && string.Equals(k.Value, key, StringComparison.Ordinal)).Value;
-
-    private static string? Scalar(YamlMappingNode mapping, string key) =>
-        Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
 }
 
 /// <summary>An agent host release references a Secret that is not its own (AB#11118).</summary>

@@ -1,5 +1,6 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -272,13 +273,6 @@ public static class WorkloadSecretReferences
 
     private static IEnumerable<YamlMappingNode> MappingItems(YamlMappingNode parent, string key) =>
         Child(parent, key) is YamlSequenceNode sequence ? sequence.Children.OfType<YamlMappingNode>() : [];
-
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.FirstOrDefault(entry => entry.Key is YamlScalarNode { Value: var keyText } && keyText == key)
-            .Value;
-
-    private static string? Scalar(YamlMappingNode mapping, string key) =>
-        Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
 }
 
 /// <summary>A pod of the workload references a Secret its release does not render.</summary>
