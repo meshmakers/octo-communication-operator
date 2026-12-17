@@ -11,7 +11,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// Each <see cref="ValueOverrideDto"/> contributes one entry at its
 /// dotted <c>Path</c>. Non-secret entries become the literal value. Secret
 /// entries become a <c>valueFrom: secretKeyRef</c> envelope that points at
-/// the operator-owned <c>{release}-octo-secrets</c> Secret — the chart at
+/// the operator-owned Secret of this deploy — the chart at
 /// the path must accept this shape (see
 /// <c>project-helm-chart-secret-contract.md</c>).
 /// </summary>

@@ -53,9 +53,7 @@ public static class WorkloadTenantValueKeys
     /// <summary>Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.</summary>
     public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload)
     {
-        var getsClusterSecrets = workload.ReceivesClusterSecrets &&
-                                 WorkloadReconciler.MayReceiveOperatorSecrets(workload.WorkloadType);
-        if (!getsClusterSecrets)
+        if (!WorkloadReconciler.GetsClusterSecrets(workload))
         {
             return [];
         }

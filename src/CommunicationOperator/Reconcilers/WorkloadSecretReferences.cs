@@ -7,7 +7,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     Every workload shares its namespace with the platform's Secrets (database, broker, identity signing key, the
 ///     operator's cluster secrets) and with the operator Secrets of the other releases, and their names are
 ///     predictable. A pod of a workload may therefore reference only the Secrets its release manifest renders and its
-///     own operator Secret (a v1 Secret of the release namespace that is a document or an item of a List kind and
+///     own operator Secret, under exactly the name of this deploy (a rendered one is a v1 Secret of the release namespace that is a document or an item of a List kind and
 ///     carries no items key),
 ///     through env, envFrom, a secret volume or a projected volume. Every mapping of the release
 ///     and its hooks that holds containers or volumes is judged as a pod spec, whatever object or list item carries
@@ -23,9 +23,8 @@ public static class WorkloadSecretReferences
 
     /// <summary>Each reference to a Secret outside the release, by Secret name; empty when none.</summary>
     public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, string releaseName,
-        string releaseNamespace)
+        string ownOperatorSecretName, string releaseNamespace)
     {
-        var ownOperatorSecretName = WorkloadReconciler.SecretName(releaseName);
         var violations = new List<string>();
         if (rendered is null)
         {
