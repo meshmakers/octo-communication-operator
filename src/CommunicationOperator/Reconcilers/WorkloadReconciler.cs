@@ -501,7 +501,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // (no pods are created) — those are surfaced by the post-failure
                 // diagnostic collector below AND by the live watcher started
                 // before the real install.
-                var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                // Dry run, checks and install use one downloaded archive, so the repository cannot serve other content
+                // after the judgement.
+                var chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+                var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
                 // The one exception to "a reconciliation lands on the installed version": an unpinned mesh adapter
@@ -518,7 +521,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which does not render the cluster's list; reconciling it to the newest chart",
                         workload.WorkloadName, release, chartVersion);
                     chartVersion = workload.ChartVersion;
-                    rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                    chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+                    rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                         chartVersion, ns, valuesFiles, setValues, deployToken);
                 }
 
@@ -582,6 +586,25 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // Secrets, so a pod may reference only what its own release renders and its own operator Secret.
                 RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, release, secretName, ns), workload, release);
 
+                // The same namespace holds the operator's ServiceAccount and those of the other releases.
+                RefuseForeignServiceAccounts(WorkloadServiceAccounts.Violations(rendered, ns), workload, release);
+                RefuseForeignServiceAccounts(
+                    await WorkloadLiveServiceAccounts.ViolationsAsync(rendered, ns,
+                        _gateway.GetPodTemplateServiceAccountAsync, deployToken), workload, release);
+
+                var skipCrds = !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
+                    allowList);
+                var crdFiles = await _helm.ShowCrdsAsync(chartArchive, deployToken);
+                var onlySubChartsShipCrds = !string.IsNullOrWhiteSpace(crdFiles) &&
+                                            rendered is not { CrdFileNames.Count: > 0 };
+                if (skipCrds && onlySubChartsShipCrds)
+                {
+                    ApplyAllowList([WorkloadAllowList.SubChartCrdsViolation(workload.ChartName)], allowList, workload,
+                        release);
+                }
+
+                JudgeChartCrds(crdFiles, skipCrds, workload, release);
+
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
                 // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
@@ -617,14 +640,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 try
                 {
-                    // AB#10274: CRDs of sub-charts are not in the dry run's JSON; an enforcing operator skips every
-                    // crds/ directory of a chart that may not create cluster-scoped objects.
-                    var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
-                                   !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
-                                       allowList);
                     try
                     {
-                        await _helm.UpgradeInstallAsync(release, chartRef,
+                        await _helm.UpgradeInstallAsync(release, chartArchive,
                             chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
                             skipCrds);
                     }
@@ -810,6 +828,55 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadSecretReferenceException(
             $"Workload Secret references refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may " +
             "reference only the Secrets its release renders and its own operator Secret.");
+    }
+
+    private void RefuseForeignServiceAccounts(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        _logger.LogError(
+            "Workload ServiceAccounts: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadServiceAccountException(
+            $"Workload ServiceAccounts refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may run " +
+            "only as 'default' or as a ServiceAccount its release manifest renders, and a token Secret may name only " +
+            "such a rendered account. To take an account away from a running workload, render serviceAccountName: default.");
+    }
+
+    private void JudgeChartCrds(string crdFiles, bool skipCrds, WorkloadDeployedDto workload, string release)
+    {
+        if (string.IsNullOrWhiteSpace(crdFiles))
+        {
+            return;
+        }
+
+        if (skipCrds)
+        {
+            _logger.LogWarning(
+                "Workload chart crds/: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') is installed without its crds/ files, because it is not on ClusterScopedCharts",
+                workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release);
+            return;
+        }
+
+        var violations = WorkloadChartCrds.Violations(crdFiles);
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        _logger.LogError(
+            "Workload chart crds/: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+            violationText);
+        throw new WorkloadChartCrdsException(
+            $"Workload chart crds/ refused the deploy of '{workload.WorkloadName}': {violationText}. The crds/ files of " +
+            $"chart '{workload.ChartName}' and of its sub-charts may hold only CustomResourceDefinitions.");
     }
 
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

@@ -61,7 +61,7 @@ octo-mesh chart, so one values file per cluster goes into both releases. What th
 | `Mode` | `Audit` (default, also when unset): nothing is refused, each violation is logged as a warning. `Enforce`: the deploy is refused before `helm upgrade`, the status names the rule. Any other text stops the operator at start. |
 | `HelmRepositories` | Helm repository URLs a workload chart may come from, compared after normalisation. |
 | `ImageRegistries` | Registries or registry/namespace prefixes every rendered image must lie under (`docker.io/meshmakers`, `docker.mm.cloud`). An entry must start with a registry host. |
-| `ClusterScopedCharts` | `[{RepositoryUrl, ChartName}]`: the charts whose manifest may contain cluster-scoped objects. Empty: none may. |
+| `ClusterScopedCharts` | `[{RepositoryUrl, ChartName}]`: the charts whose manifest may contain cluster-scoped objects. Empty: none may. In every mode, `Audit` included, only these charts get their `crds/` files installed, and those may hold only CustomResourceDefinitions. `Enforce` refuses any other chart that ships such files, also in a sub-chart ([reconcilers.md](reconcilers.md#files-under-crds)). |
 | `ClusterSecretCharts` | The controller's list; accepted and ignored here. |
 
 With `Enforce`, an empty list refuses everything of its kind.
