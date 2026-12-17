@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
@@ -156,9 +158,16 @@ public static class WorkloadTenantValueKeys
             return leaves;
         }
 
+        var limitViolation = $"ValuesYaml is deeper than {MaximumDepth} levels or larger than {MaximumNodes} nodes";
         var stream = new YamlStream();
         try
         {
+            if (!IsWithinLimitsBeforeLoading(valuesYaml))
+            {
+                violations.Add(limitViolation);
+                return leaves;
+            }
+
             stream.Load(new StringReader(valuesYaml));
         }
         catch (Exception)
@@ -172,7 +181,7 @@ public static class WorkloadTenantValueKeys
             var visitedNodeCount = 0;
             if (!IsWithinLimits(document.RootNode, 0, ref visitedNodeCount))
             {
-                violations.Add($"ValuesYaml is deeper than {MaximumDepth} levels or larger than {MaximumNodes} nodes");
+                violations.Add(limitViolation);
                 return leaves;
             }
 
@@ -207,6 +216,40 @@ public static class WorkloadTenantValueKeys
             YamlSequenceNode sequence => sequence.Children.All(HasOnlyPlainTags),
             _ => true
         };
+    }
+
+    /// <summary>
+    ///     Reads the parser events one by one: loading the tree recurses per level, and a stack overflow there would end
+    ///     the operator process instead of refusing the deploy. Aliases count once here and are followed afterwards.
+    /// </summary>
+    private static bool IsWithinLimitsBeforeLoading(string valuesYaml)
+    {
+        var parser = new Parser(new StringReader(valuesYaml));
+        var openCollectionCount = 0;
+        var nodeCount = 0;
+        while (parser.MoveNext())
+        {
+            switch (parser.Current)
+            {
+                case MappingStart or SequenceStart:
+                    openCollectionCount++;
+                    nodeCount++;
+                    break;
+                case MappingEnd or SequenceEnd:
+                    openCollectionCount--;
+                    break;
+                case Scalar or AnchorAlias:
+                    nodeCount++;
+                    break;
+            }
+
+            if (openCollectionCount > MaximumDepth + 1 || nodeCount > MaximumNodes)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsWithinLimits(YamlNode node, int depth, ref int visitedNodeCount)
