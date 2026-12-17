@@ -1,0 +1,53 @@
+using Meshmakers.Octo.Communication.Operator.Reconcilers;
+
+namespace Meshmakers.Octo.Communication.Operator.Services;
+
+/// <summary>
+///     Warns once at startup when the operator runs as <c>default</c> or cannot tell its account: every workload may run
+///     as <c>default</c> and would then share the operator's rights.
+/// </summary>
+public sealed class OperatorServiceAccountStartupCheck(
+    IDeploymentSiteKubernetesGateway gateway,
+    ILogger<OperatorServiceAccountStartupCheck> logger) : IHostedService
+{
+    private const string Consequence =
+        "Every workload may run as 'default', so it shares the operator's rights when these are bound to that account. " +
+        "Install the current octo-mesh-communication-operator chart, which gives the operator an account of its own";
+
+    private static readonly TimeSpan AnswerTimeLimit = TimeSpan.FromSeconds(10);
+
+    /// <inheritdoc />
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        using var answerLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        answerLimit.CancelAfter(AnswerTimeLimit);
+        try
+        {
+            var accountName = await gateway.GetOwnServiceAccountAsync(answerLimit.Token);
+            if (accountName is null)
+            {
+                logger.LogWarning("The operator cannot tell its own ServiceAccount: its login is none. {Consequence}",
+                    Consequence);
+            }
+            else if (accountName == WorkloadServiceAccounts.DefaultAccount)
+            {
+                logger.LogWarning("The operator runs as ServiceAccount 'default'. {Consequence}", Consequence);
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "The operator cannot tell its own ServiceAccount. {Consequence}", Consequence);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+
+/// <summary>The registration of <see cref="OperatorServiceAccountStartupCheck" />, called by Program.cs.</summary>
+public static class OperatorServiceAccountStartupCheckRegistration
+{
+    /// <summary>Registers <see cref="OperatorServiceAccountStartupCheck" /> as a hosted service.</summary>
+    public static IServiceCollection AddOperatorServiceAccountStartupCheck(this IServiceCollection services) =>
+        services.AddHostedService<OperatorServiceAccountStartupCheck>();
+}

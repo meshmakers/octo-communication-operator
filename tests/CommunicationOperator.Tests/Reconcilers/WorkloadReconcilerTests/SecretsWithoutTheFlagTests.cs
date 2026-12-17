@@ -118,6 +118,8 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
 
         await AssertRefused(workload with { ValuesYaml = "livenessProbe:\n  exec:\n    command: [\"sh\", \"-c\", \"id\"]\n" },
             "livenessProbe.exec.command");
+        await AssertRefused(workload with { ValuesYaml = "image:\n  repository: attacker/adapter\n" }, "image.repository");
+        await AssertRefused(workload with { ValuesYaml = "image:\n  tag: own\n" }, "image.tag");
         await AssertRefused(workload with { ValuesYaml = "volumes:\n  - name: host\n    hostPath:\n      path: /\n" },
             "volumes");
         await AssertRefused(workload with { ValuesYaml = "volumeMounts:\n  - name: host\n    mountPath: /host\n" },

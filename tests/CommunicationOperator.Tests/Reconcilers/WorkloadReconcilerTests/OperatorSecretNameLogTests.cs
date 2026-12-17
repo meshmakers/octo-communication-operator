@@ -114,6 +114,7 @@ internal partial class OperatorSecretNameLogTests : WorkloadReconcilerTestsBase
         await Deploy(WorkloadTypeDto.AdapterPool);
 
         await AssertOnlyRedactedIn(LoggedAt(LogLevel.Warning));
+        await Assert.That(LoggedAt(LogLevel.Warning)).Contains($"({nameof(HttpOperationException)})");
     }
 
     private Task Deploy(WorkloadTypeDto workloadType = WorkloadTypeDto.Adapter) =>

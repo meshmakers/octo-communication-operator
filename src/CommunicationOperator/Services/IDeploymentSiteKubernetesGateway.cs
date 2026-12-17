@@ -129,4 +129,10 @@ public interface IDeploymentSiteKubernetesGateway
     /// </summary>
     Task<string?> GetPodTemplateServiceAccountAsync(string @namespace, string kind, string name,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The ServiceAccount the operator itself is logged in with, as the API server sees it. <c>null</c> when the login is
+    /// no ServiceAccount, such as a developer's kubeconfig.
+    /// </summary>
+    Task<string?> GetOwnServiceAccountAsync(CancellationToken cancellationToken = default);
 }

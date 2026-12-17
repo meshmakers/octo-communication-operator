@@ -141,7 +141,8 @@ public static class WorkloadAllowList
     /// <summary>The dry run names only the chart's own <c>crds/</c> files, so those of its sub-charts are judged apart.</summary>
     public static WorkloadAllowListViolation SubChartCrdsViolation(string? chartName) =>
         new(ClusterScopedChartsRule,
-            $"a sub-chart of chart '{chartName?.Trim()}' ships crds/ files, and may not create cluster-scoped objects");
+            $"a sub-chart of chart '{chartName?.Trim()}' ships crds/ files, and may not create cluster-scoped objects; " +
+            "this counts also when the values switch that sub-chart off");
 
     /// <summary>True when (repository, chart) is on <c>ClusterScopedCharts</c>, compared after normalisation.</summary>
     public static bool IsClusterScopedAllowed(string? repositoryUrl, string? chartName, WorkloadAllowListOptions options)

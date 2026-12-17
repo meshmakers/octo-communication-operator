@@ -15,13 +15,8 @@ internal class RenderedAdapterChartTests
     private const string AuditOnlyCluster = "octo-mesh-adapter-auditonly.yaml";
     private const string EnforceCluster = "octo-mesh-adapter-enforce.yaml";
 
-    private static async Task<HelmRenderedRelease> RenderedAdapter(string fileName)
-    {
-        var resourceName = $"{typeof(RenderedAdapterChartTests).Namespace}.RenderedCharts.{fileName}";
-        await using var stream = typeof(RenderedAdapterChartTests).Assembly.GetManifestResourceStream(resourceName)!;
-        using var reader = new StreamReader(stream);
-        return new HelmRenderedRelease("0.5.0", await reader.ReadToEndAsync(), []);
-    }
+    private static async Task<HelmRenderedRelease> RenderedAdapter(string fileName) =>
+        new("0.5.0", await RenderedChartFile.ReadAsync(fileName), []);
 
     [Test]
     [Arguments(AuditOnlyCluster, "AuditOnly", "Warn", true)]

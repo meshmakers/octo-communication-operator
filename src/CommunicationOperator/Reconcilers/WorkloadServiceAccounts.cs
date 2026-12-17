@@ -14,7 +14,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// </summary>
 public static class WorkloadServiceAccounts
 {
-    private const string DefaultAccount = "default";
+    internal const string DefaultAccount = "default";
     private const string AccountKind = "ServiceAccount";
     private const string TokenSecretType = "kubernetes.io/service-account-token";
     private const string TokenAccountAnnotation = "kubernetes.io/service-account.name";
@@ -56,7 +56,7 @@ public static class WorkloadServiceAccounts
     /// <summary>Judges the account keys of every mapping, because a custom resource can carry them outside a pod.</summary>
     private static IEnumerable<string> PodViolations(YamlNode root, HashSet<string> renderedAccounts)
     {
-        foreach (var mapping in Mappings(root))
+        foreach (var (mapping, owner) in OwnedMappings(root))
         {
             foreach (var accountKey in PodAccountKeys)
             {
@@ -67,7 +67,7 @@ public static class WorkloadServiceAccounts
                     continue;
                 }
 
-                yield return $"a pod of {OwnerOf(root, mapping)} runs as ServiceAccount " +
+                yield return $"a pod of {Shown(owner)} runs as ServiceAccount " +
                              $"{Shown((accountNode as YamlScalarNode)?.Value)}, which its release manifest does not render";
             }
         }
@@ -83,19 +83,24 @@ public static class WorkloadServiceAccounts
     private static IEnumerable<string> TokenSecretViolations(YamlNode root, HashSet<string> renderedAccounts,
         string releaseNamespace)
     {
-        foreach (var tokenSecret in Mappings(root).Where(mapping => Scalar(mapping, "type") == TokenSecretType))
+        foreach (var (tokenSecret, owner) in OwnedMappings(root))
         {
+            if (Scalar(tokenSecret, "type") != TokenSecretType)
+            {
+                continue;
+            }
+
             var metadata = Child(tokenSecret, "metadata") as YamlMappingNode;
             var annotations = metadata is null ? null : Child(metadata, "annotations") as YamlMappingNode;
             var accountName = annotations is null ? null : Scalar(annotations, TokenAccountAnnotation);
             if (accountName is null || !renderedAccounts.Contains(accountName))
             {
-                yield return $"{OwnerOf(root, tokenSecret)} holds a token of ServiceAccount {Shown(accountName)}, " +
+                yield return $"{Shown(owner)} holds a token of ServiceAccount {Shown(accountName)}, " +
                              "which its release manifest does not render";
             }
             else if (!IsInNamespace(metadata!, releaseNamespace))
             {
-                yield return $"{OwnerOf(root, tokenSecret)} holds a ServiceAccount token outside the release namespace";
+                yield return $"{Shown(owner)} holds a ServiceAccount token outside the release namespace";
             }
         }
     }
@@ -103,13 +108,32 @@ public static class WorkloadServiceAccounts
     private static bool IsAccountObject(YamlMappingNode mapping) =>
         Scalar(mapping, "kind") == AccountKind && Child(mapping, "metadata") is YamlMappingNode;
 
-    private static string OwnerOf(YamlNode root, YamlMappingNode part)
+    /// <summary>Every mapping with the nearest object around it, which can be the mapping itself.</summary>
+    private static IEnumerable<(YamlMappingNode Mapping, YamlMappingNode? Owner)> OwnedMappings(YamlNode node,
+        YamlMappingNode? outerOwner = null)
     {
-        var owner = Mappings(root)
-            .Where(IsTyped)
-            .LastOrDefault(candidate => Mappings(candidate).Any(mapping => ReferenceEquals(mapping, part)));
-        return owner is null ? "an object without a kind" : $"{Scalar(owner, "kind")}/{ObjectName(owner)}";
+        var owner = outerOwner;
+        if (node is YamlMappingNode mapping)
+        {
+            owner = IsTyped(mapping) ? mapping : outerOwner;
+            yield return (mapping, owner);
+        }
+
+        foreach (var ownedMapping in ChildNodes(node).SelectMany(child => OwnedMappings(child, owner)))
+        {
+            yield return ownedMapping;
+        }
     }
+
+    private static IEnumerable<YamlNode> ChildNodes(YamlNode node) => node switch
+    {
+        YamlMappingNode mapping => mapping.Children.Values,
+        YamlSequenceNode sequence => sequence.Children,
+        _ => [],
+    };
+
+    private static string Shown(YamlMappingNode? owner) =>
+        owner is null ? "an object without a kind" : $"{Scalar(owner, "kind")}/{ObjectName(owner)}";
 
     private static string? ObjectName(YamlMappingNode mapping) =>
         Child(mapping, "metadata") is YamlMappingNode metadata ? Scalar(metadata, "name") : null;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -223,5 +224,38 @@ internal class WorkloadServiceAccountsTests
 
         await Assert.That(WorkloadServiceAccounts.Violations(new HelmRenderedRelease("1.0.0", definition, []), "octo"))
             .IsEmpty();
+    }
+
+    [Test]
+    public async Task ManyViolations_AreNamedWithTheirOwnersInOneWalk()
+    {
+        const int podCount = 2_000;
+        var pods = Enumerable.Range(0, podCount).Select(index =>
+            $"  - apiVersion: v1\n    kind: Pod\n    metadata:\n      name: pod-{index}\n" +
+            $"    spec:\n      serviceAccountName: {OperatorAccount}\n");
+        var manifest = "apiVersion: v1\nkind: List\nitems:\n" + string.Concat(pods);
+
+        var duration = Stopwatch.StartNew();
+        var violations = Judge(manifest);
+        duration.Stop();
+
+        await Assert.That(violations.Count).IsEqualTo(podCount);
+        await Assert.That(violations[^1]).Contains($"Pod/pod-{podCount - 1} ");
+        await Assert.That(duration.Elapsed).IsLessThan(TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public async Task TheOwner_IsTheNearestObjectAroundTheAccount()
+    {
+        const string manifest =
+            "apiVersion: example.io/v1\nkind: Bundle\nmetadata:\n  name: outer\nspec:\n" +
+            "  serviceAccountName: communication-operator\n  inner:\n    apiVersion: v1\n    kind: Pod\n" +
+            "    metadata:\n      name: runner\n    spec:\n      serviceAccountName: communication-operator\n";
+
+        var violations = Judge(manifest);
+
+        await Assert.That(violations.Count).IsEqualTo(2);
+        await Assert.That(violations[0]).Contains("Bundle/outer");
+        await Assert.That(violations[1]).Contains("Pod/runner");
     }
 }

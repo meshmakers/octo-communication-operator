@@ -43,4 +43,25 @@ internal class WorkloadChartCrdsTests
     [Arguments("---\n" + Definition + "status: &status {}\n")]
     public async Task EverythingElse_IsRefused(string crdFiles) =>
         await Assert.That(WorkloadChartCrds.Violations(crdFiles)).IsNotEmpty();
+
+    [Test]
+    [Arguments(RenderedChartFile.CrdFilesWithoutSeparator)]
+    [Arguments(RenderedChartFile.CrdFileOfASwitchedOffSubChart)]
+    public async Task TheRealOutputOfHelm_IsAccepted(string fileName) =>
+        await Assert.That(WorkloadChartCrds.Violations(await RenderedChartFile.ReadAsync(fileName))).IsEmpty();
+
+    [Test]
+    [Arguments("firsts")]
+    [Arguments("seconds")]
+    [Arguments("thirds")]
+    [Arguments("fourths")]
+    public async Task EveryFileInTheRealOutput_IsJudged(string definitionName)
+    {
+        var crdFiles = await RenderedChartFile.ReadAsync(RenderedChartFile.CrdFilesWithoutSeparator);
+        var metadata = $"kind: CustomResourceDefinition\nmetadata:\n  name: {definitionName}.example.io\n";
+        var otherObject = crdFiles.Replace(metadata, metadata.Replace("CustomResourceDefinition", "Pod"));
+
+        await Assert.That(otherObject).IsNotEqualTo(crdFiles);
+        await Assert.That(WorkloadChartCrds.Violations(otherObject).Count).IsEqualTo(1);
+    }
 }
