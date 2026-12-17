@@ -150,6 +150,9 @@ internal class RenderedManifestDocumentsTests
             await Assert.That(AgentHostSecretReferences.Violations(release, ReleaseName, OwnOperatorSecret)).IsNotEmpty();
             var allowListRules = (await AllowListViolations(release)).Select(violation => violation.Rule);
             await Assert.That(allowListRules).Contains(WorkloadAllowList.RenderedManifestRule);
+            await Assert.That(WorkloadWriteModeBound.Violations(release, "AuditOnly")).IsNotEmpty();
+            await Assert.That(WorkloadMcpServerAllowListProof.Violations(release, "",
+                WorkloadMcpServerAllowListProof.ChartRule.MayRender)).IsNotEmpty();
         }
     }
 
