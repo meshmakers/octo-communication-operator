@@ -163,17 +163,10 @@ public static class WorkloadMcpServerAllowListProof
     private static HashSet<string> RenderedSourceKeys(string manifest)
     {
         var sourceKeys = new HashSet<string>(StringComparer.Ordinal);
-        var stream = new YamlStream();
-        try
-        {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (YamlDotNet.Core.YamlException)
-        {
-            return sourceKeys;
-        }
-
-        foreach (var root in stream.Documents.Select(document => document.RootNode).OfType<YamlMappingNode>())
+        var createdObjects = RenderedManifestDocuments.Read(manifest).Roots
+            .Where(WorkloadAllowList.IsPlainTree)
+            .SelectMany(RenderedManifestDocuments.CreatedObjects);
+        foreach (var root in createdObjects)
         {
             var kind = WorkloadWriteModeBound.Scalar(root, "kind");
             if (kind is not ("ConfigMap" or "Secret"))

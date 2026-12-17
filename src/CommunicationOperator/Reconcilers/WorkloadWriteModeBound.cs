@@ -172,29 +172,20 @@ public static class WorkloadWriteModeBound
     internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
         List<string> violations)
     {
-        if (string.IsNullOrWhiteSpace(manifest))
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
         {
-            yield break;
+            violations.Add($"the rendered manifest {documents.Problem}");
         }
 
-        var stream = new YamlStream();
-        try
+        if (!documents.Roots.All(WorkloadAllowList.IsPlainTree))
         {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            violations.Add("the rendered manifest cannot be read as YAML");
-            yield break;
+            violations.Add("the rendered manifest holds a document that is no plain tree (merge key, tag, repeated key or too large)");
         }
 
-        foreach (var document in stream.Documents)
+        foreach (var root in documents.Roots.Where(WorkloadAllowList.IsPlainTree)
+                     .SelectMany(RenderedManifestDocuments.CreatedObjects))
         {
-            if (document.RootNode is not YamlMappingNode root)
-            {
-                continue;
-            }
-
             var kind = Scalar(root, "kind") ?? string.Empty;
             var name = Child(root, "metadata") is YamlMappingNode meta ? Scalar(meta, "name") ?? "?" : "?";
             YamlMappingNode? podSpec = kind switch

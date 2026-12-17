@@ -169,7 +169,8 @@ the `WorkloadReconciler` over the `helm` CLI.
   or a hook) whose name is the release name or starts with `{release}-`. A Secret only a hook renders passes this check
   but not the [check of every workload](#secret-references-of-every-workload) that follows, where hook Secrets do not
   count, so an agent host cannot reference one either. A reference without a name, a manifest
-  that is no YAML and a missing rendered release are refused too. So is, fail closed, every rendered document the
+  that [cannot be read like Kubernetes reads it](#reading-rendered-output-like-kubernetes) and a missing rendered
+  release are refused too. So is, fail closed, every rendered document the
   Kubernetes decoder (`sigs.k8s.io/yaml`) reads differently than YAMLDotNet, the same plain-tree rule as
   `WorkloadAllowList:RenderedManifest` (`WorkloadAllowList.IsPlainTree`): a YAML merge key `<<` (inline or via an
   alias) or a `!!merge` tag, which Helm and Kubernetes apply and YAMLDotNet does not (`secret: {secretName:
@@ -493,7 +494,8 @@ or the random name of a deploy with cluster secrets, which then may not name the
 `envFrom[].secretRef` (containers, init and ephemeral containers), a `secret` volume or a `projected` volume's `secret`
 source. Every mapping that holds `containers`, `initContainers`, `ephemeralContainers` or `volumes` is judged as a pod
 spec, whatever object carries it (a `List` item, a `ReplicationController`, a custom resource with those keys), and
-keys are matched by their text. A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
+keys are matched by their text. The output is split into documents
+[like Kubernetes splits it](#reading-rendered-output-like-kubernetes). A document that is no plain tree (merge key `<<`, an explicit tag, a key text twice, deeper or larger than
 the allow-list's limits) is refused, because the Kubernetes decoder reads such forms differently. A manifest Secret
 counts only as an `apiVersion: v1` Secret of the release namespace that is a document or an item of a `List` kind (a Secret-shaped
 mapping nested in another object, under `items` of a kind that is no list, or in a List nested in a List, does not count), and only without an `items`
@@ -537,6 +539,44 @@ emits merge keys or explicit tags stops deploying; a custom resource that carrie
 `containers` list) is not judged as a pod spec. As for an agent host, RBAC objects and service-account-token Secrets
 the chart renders, and Secret fields no pod spec reference covers (a CSI `nodePublishSecretRef`), are not judged.
 
+## Reading Rendered Output like Kubernetes
+
+Every check of a dry run judges text, and Kubernetes creates objects. `RenderedManifestDocuments` is the one
+place that turns the manifest or a hook into documents, for `WorkloadSecretReferences`, `AgentHostSecretReferences`,
+`WorkloadAllowList`, `WorkloadWriteModeBound` (write mode, type roles mode, read guard) and
+`WorkloadMcpServerAllowListProof`.
+
+**Invariant.** The checks see exactly the objects Kubernetes creates. The text is split only at lines that begin with
+`---` (a line ends with LF or CRLF), each part is parsed alone, and a part holds at most one document. Text that
+Kubernetes and YAMLDotNet can take differently is refused as a whole, with a reason that quotes nothing of the text.
+A new check of rendered output uses this class and never a `YamlStream` of its own.
+
+Compared with the decoder of helm 4.2.4 (apimachinery 0.36.1, `sigs.k8s.io/yaml` 1.6.0, go-yaml 2.4.3):
+
+| Form | Kubernetes | YAMLDotNet | Here |
+|---|---|---|---|
+| `...`, or `---` after a lone CR, U+0085, U+2028 or U+2029 | no new document; only the first one up to the next `---` line is decoded | new document | refused (more than one document in a part; those line breaks anywhere) |
+| `...` directly before a `---` line | ends the document | same | accepted |
+| `---` with a comment or blanks behind it, CRLF, parts with only comments or `null` | separator; an empty part creates nothing | same | accepted |
+| `---` with other text behind it | error | depends on the text | refused |
+| Several JSON objects in a row, or YAML after a JSON object | each is an object | syntax error | refused |
+| NUL and other control characters | error, or not noticed far behind the first document | not reliably an error | refused |
+| Byte order mark | skipped at the start, not reliably on a later line (a key behind it is lost) | not compared | refused anywhere (helm drops the one at the start of a chart file) |
+| Key text twice in a mapping, also quoted and plain | the last one wins | error or two keys | refused |
+| Key in other case (`Kind`, `Items`) | another key | another key | no difference |
+| Anchor and alias | a copy | the same node | no difference, walked like a copy |
+| Merge key, tags other than `!!str` | applied | not applied | refused per document (`IsPlainTree`) |
+| `items` list on any kind | the items are created, not the object around them | plain data | each check expands it or does not count it, see the section of the check |
+
+The write mode, type roles, read guard and MCP server list checks judge every object of an `items` list, at any depth.
+A workload's `ValuesYaml` (`WorkloadTenantValueKeys`) is input for helm, not rendered output: helm merges the documents
+between its `---` lines, and the check judges every document YAMLDotNet finds, which includes those, also behind a NUL
+helm does not notice.
+
+Known limitation: a chart that renders one of the refused characters unescaped stops deploying, in every allow-list
+mode. `toYaml` writes U+2028 and U+2029 unescaped, `toJson` U+0085 and the byte order mark; a value that needs one of
+them has to be encoded (`b64enc`). Tests: `RenderedManifestDocumentsTests.cs`.
+
 ## Workload Allow-List: the Operator's Second Gate
 
 AB#10274 piece C. The communication controller checks the values a tenant sets (pieces B and D, controller
@@ -554,7 +594,7 @@ by these checks, in `Reconcilers/WorkloadAllowList.cs`:
 | `WorkloadAllowList:ImageRegistries` | Every value of a key `image` in every object of the manifest and of every hook (containers, initContainers, ephemeralContainers, CronJob and Job templates, custom resources), and image volumes (`image.reference`). By Docker's reference rules: no registry means `docker.io`, one segment means `docker.io/library/…`, a first segment with a dot, a port, `localhost` or an upper-case letter is the registry; matching on segment boundaries. A reference that is no valid reference is refused. ConfigMaps and Secrets carry no pod specs and are skipped. | After the dry run, before the real install. |
 | `WorkloadAllowList:TargetNamespace` | No `metadata.namespace` other than the workload's namespace. | Same. |
 | `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The chart's own `crds/` files (from `chart.files` of the dry run) count as cluster-scoped objects too, and an enforcing operator installs an unlisted chart with `--skip-crds`, so the `crds/` directories of sub-charts (not in the JSON) are never installed either. | Same. |
-| `WorkloadAllowList:RenderedManifest` | The release the dry run printed (helm leaves out an empty manifest and empty hooks: that is an empty release; output that is no release at all fails the deploy in every mode, as any failed dry run does); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
+| `WorkloadAllowList:RenderedManifest` | The release the dry run printed (helm leaves out an empty manifest and empty hooks: that is an empty release; output that is no release at all fails the deploy in every mode, as any failed dry run does); the text [can be read like Kubernetes reads it](#reading-rendered-output-like-kubernetes); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
 
 Hooks whose every event is a test event (`test`, `test-success`, `test-failure`) are not checked: they run only on
 `helm test`, which the operator never calls. Every other hook is.

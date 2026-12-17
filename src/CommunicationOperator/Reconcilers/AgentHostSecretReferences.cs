@@ -158,38 +158,28 @@ public static class AgentHostSecretReferences
     private static void Read(string manifest, string source, List<(string, YamlMappingNode)> objects,
         List<string> violations)
     {
-        if (string.IsNullOrWhiteSpace(manifest))
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
         {
-            return;
+            violations.Add($"the rendered {source} {documents.Problem}");
         }
 
-        var stream = new YamlStream();
-        try
-        {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            violations.Add($"the rendered {source} cannot be read as YAML");
-            return;
-        }
-
-        foreach (var document in stream.Documents)
+        foreach (var root in documents.Roots)
         {
             // Fail closed on anything the Kubernetes decoder (sigs.k8s.io/yaml) reads differently than YAMLDotNet: a
             // merge key (`<<`, also via an alias) or a `!!merge` tag, which it applies and YAMLDotNet does not
             // ({secretName: <own>, <<: {name: <foreign>}} would mount the foreign name), any other explicit tag, a
             // tagged key, and a key text twice in one mapping (there the last one wins).
-            if (!WorkloadAllowList.IsPlainTree(document.RootNode))
+            if (!WorkloadAllowList.IsPlainTree(root))
             {
                 violations.Add(
                     $"the rendered {source} uses a YAML merge key, an explicit tag, a non-text or repeated key, or is too large or deep to check");
                 continue;
             }
 
-            if (document.RootNode is YamlMappingNode root)
+            if (root is YamlMappingNode rootMapping)
             {
-                objects.Add((source, root));
+                objects.Add((source, rootMapping));
             }
         }
     }
