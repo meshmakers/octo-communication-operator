@@ -19,6 +19,21 @@ public interface IHelmRunner
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// Downloads the chart once with <c>helm pull</c> into <paramref name="destinationDirectory"/> and returns the path
+    /// of the archive. The dry run, the checks and the install of one deploy all use this file, so a repository cannot
+    /// serve other content after the judgement.
+    /// </summary>
+    /// <exception cref="HelmException">helm failed, or it left no single chart archive.</exception>
+    Task<string> PullAsync(string chart, string version, string destinationDirectory,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns the content of every file under <c>crds/</c> of the chart archive and of its sub-charts
+    /// (<c>helm show crds</c>). Helm creates these objects outside the manifest and the hooks. Empty when there are none.
+    /// </summary>
+    Task<string> ShowCrdsAsync(string chartArchive, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Runs <c>helm upgrade --install --rollback-on-failure</c> for the given
     /// release. <c>--rollback-on-failure</c> (Helm 4, replaces the deprecated
     /// <c>--atomic</c>) implies <c>--wait</c> and rolls the release back when
@@ -34,7 +49,7 @@ public interface IHelmRunner
     /// <c>helm history</c>. The reconciler stamps a fingerprint of the desired state here (AB#6471) so a later
     /// reconciliation can tell from helm alone that exactly this state is already deployed. <c>null</c> omits the flag.</param>
     /// <param name="skipCrds">Adds <c>--skip-crds</c>: the CRDs of <c>crds/</c> directories are not installed
-    /// (AB#10274, an enforcing allow-list for a chart that may not create cluster-scoped objects).</param>
+    /// (a chart that may not create cluster-scoped objects).</param>
     Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
         CancellationToken cancellationToken, bool skipCrds = false);

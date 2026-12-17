@@ -193,7 +193,7 @@ public static class WorkloadSecretReferences
         Child(mapping, "metadata") is YamlMappingNode metadata &&
         Scalar(metadata, "name") is { Length: > 0 };
 
-    private static IEnumerable<YamlMappingNode> KubernetesObjects(YamlNode documentRoot)
+    internal static IEnumerable<YamlMappingNode> KubernetesObjects(YamlNode documentRoot)
     {
         if (documentRoot is not YamlMappingNode objectMapping)
         {
@@ -214,8 +214,10 @@ public static class WorkloadSecretReferences
     }
 
     internal static IEnumerable<YamlMappingNode> PodSpecs(YamlNode root) =>
-        Mappings(root).Where(mapping =>
-            ContainerListKeys.Any(key => Child(mapping, key) != null) || Child(mapping, "volumes") != null);
+        Mappings(root).Where(IsPodSpec);
+
+    internal static bool IsPodSpec(YamlMappingNode mapping) =>
+        ContainerListKeys.Any(key => Child(mapping, key) != null) || Child(mapping, "volumes") != null;
 
     internal static IEnumerable<YamlMappingNode> Mappings(YamlNode node)
     {

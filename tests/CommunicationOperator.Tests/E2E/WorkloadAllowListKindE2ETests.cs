@@ -235,6 +235,12 @@ internal class WorkloadAllowListKindE2ETests
         public Task EnsureRepoAsync(string alias, string url, string? username, string? password,
             CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public Task<string> PullAsync(string chart, string version, string destinationDirectory,
+            CancellationToken cancellationToken) => Task.FromResult(Resolve(chart));
+
+        public Task<string> ShowCrdsAsync(string chartArchive, CancellationToken cancellationToken) =>
+            inner.ShowCrdsAsync(chartArchive, cancellationToken);
+
         public Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
             CancellationToken cancellationToken, bool skipCrds = false) =>

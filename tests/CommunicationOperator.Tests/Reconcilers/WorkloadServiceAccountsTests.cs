@@ -111,7 +111,9 @@ internal class WorkloadServiceAccountsTests
     [Arguments("apiVersion: v1\nkind: PodTemplate\nmetadata:\n  name: carrier\ntemplate:\n  spec:\n    serviceAccountName: communication-operator\n    containers:\n      - name: x\n")]
     [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Pod\n    metadata:\n      name: carrier\n    spec:\n      serviceAccountName: communication-operator\n      initContainers:\n        - name: x\n")]
     [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: carrier\nspec:\n  pod:\n    serviceAccountName: communication-operator\n    volumes: []\n")]
-    public async Task EveryPodCarrier_IsJudged(string manifest) =>
+    [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: carrier\nspec:\n  serviceAccountName: communication-operator\n")]
+    [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: carrier\nspec:\n  serviceAccount: communication-operator\n")]
+    public async Task EveryObjectThatNamesAnAccount_IsJudged(string manifest) =>
         await Assert.That(Judge(manifest).Count).IsEqualTo(1);
 
     [Test]
@@ -209,5 +211,17 @@ internal class WorkloadServiceAccountsTests
         await Assert.That(Judge("a: [").Count).IsEqualTo(1);
         await Assert.That(Judge(Deployment("      <<: {serviceAccountName: communication-operator}\n")).Count)
             .IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ASchemaThatDescribesAnAccountField_IsNoUseOfAnAccount()
+    {
+        const string definition =
+            "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: runners.example.io\n" +
+            "spec:\n  versions:\n    - schema:\n        openAPIV3Schema:\n          properties:\n" +
+            "            serviceAccountName:\n              type: string\n            serviceAccount:\n              type: object\n";
+
+        await Assert.That(WorkloadServiceAccounts.Violations(new HelmRenderedRelease("1.0.0", definition, []), "octo"))
+            .IsEmpty();
     }
 }

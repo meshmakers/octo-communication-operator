@@ -153,6 +153,30 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         return patched;
     }
 
+    public async Task<string?> GetPodTemplateServiceAccountAsync(string @namespace, string kind, string name,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var podTemplate = kind switch
+            {
+                "Deployment" => (await _kubernetesClient.AppsV1.ReadNamespacedDeploymentAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                "StatefulSet" => (await _kubernetesClient.AppsV1.ReadNamespacedStatefulSetAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                "ReplicaSet" => (await _kubernetesClient.AppsV1.ReadNamespacedReplicaSetAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                _ => null,
+            };
+            var accountName = podTemplate?.Spec?.ServiceAccountName;
+            return string.IsNullOrEmpty(accountName) ? podTemplate?.Spec?.ServiceAccount : accountName;
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public async Task<IReadOnlyList<int>> GetDeploymentReplicasByInstanceAsync(string @namespace, string instance,
         CancellationToken cancellationToken = default)
     {

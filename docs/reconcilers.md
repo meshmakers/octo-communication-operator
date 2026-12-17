@@ -33,6 +33,8 @@ the `WorkloadReconciler` over the `helm` CLI.
   the debug log line.
 - `Helm/IHelmRunner` + `HelmRunner` — high-level operations:
   `EnsureRepoAsync` (idempotent `helm repo add --force-update` + `helm repo update`),
+  `PullAsync` (`helm pull` into the deploy's temp directory; every later step of the deploy uses this archive),
+  `ShowCrdsAsync` (`helm show crds`: the `crds/` files of the chart and its sub-charts),
   `UpgradeInstallAsync` (with `-f`, `--set`, `--rollback-on-failure`),
   `UpgradeInstallDryRunAsync` (same args minus `--rollback-on-failure`, plus
   `--dry-run=server` — see [Pre-flight + Diagnostics](workload-lifecycle.md#pre-flight--diagnostics)),
@@ -88,14 +90,14 @@ the `WorkloadReconciler` over the `helm` CLI.
         entity)
      - `values-overrides.yaml` (structured per-value overrides from the
         Studio form; highest)
-  4. `helm upgrade --install --dry-run=server -o json`, then the allow-list
-     check of the rendered manifest and hooks (see below); an unpinned
-     deploy is pinned to the chart version the dry run rendered.
+  4. `helm pull` downloads the chart once; then
+     `helm upgrade --install --dry-run=server -o json` on that archive and the
+     checks of the rendered manifest, the hooks and the `crds/` files (see below).
   5. `ReconcileSecretAsync` materializes / refreshes / removes the
      operator-owned K8s Secret for the workload's secret values - only
      after the check, so a refused deploy writes nothing. The values files
      only name the Secret, and the dry run does not need it to exist.
-  6. `helm upgrade --install {release} {alias}/{chartName}`.
+  6. `helm upgrade --install {release} {downloaded archive}`.
   7. Cleans up the temp directory.
 
   Release names: `{tenantId}-{workloadRtId}` (`WorkloadReconciler.ReleaseName`), DNS-sanitised and
@@ -468,7 +470,9 @@ older revision does not find its Secret, because the successful deploy removed i
 
 **Condition.** Pods must not be able to read the Secrets of the namespace through their own service account. The
 operator chart in `octo-helm-core` binds the operator's rights to the operator's own ServiceAccount only, and
-[ServiceAccounts of every workload](#serviceaccounts-of-every-workload) keeps workloads off that account.
+[ServiceAccounts of every workload](#serviceaccounts-of-every-workload) keeps workloads off that account. This needs a
+release of the chart `octo-mesh-communication-operator` with that ServiceAccount. No release up to 3.5.113 has it: they bind the rights
+to the account `default`. `helm template` of a chart that has it prints an object of `kind: ServiceAccount`.
 
 Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `WorkloadReconcilerTests/OperatorSecretNameLogTests.cs`,
 `OperatorSecretNameTests.cs`,
@@ -535,7 +539,8 @@ reconciliation, which is then refused.
 Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
 emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
 `containers` list) is not judged as a pod spec. Secret fields no pod spec reference covers (a CSI
-`nodePublishSecretRef`) are not judged.
+`nodePublishSecretRef`) are not judged. The rule judges the rendered manifest and the hooks; what a chart ships under
+`crds/` is covered by [Files under crds/](#files-under-crds).
 
 ## ServiceAccounts of Every Workload
 
@@ -546,8 +551,9 @@ and with the accounts of the other releases.
 
 | What the release renders | Accepted | Refused |
 |---|---|---|
-| `serviceAccountName` or the deprecated `serviceAccount` of a pod spec (both keys are judged) | absent, null, empty, `default`, or a ServiceAccount the release manifest renders | any other name, and a value that is no text |
+| `serviceAccountName` or the deprecated `serviceAccount` of a pod spec, or as a text in any other mapping, for example of a custom resource (both keys are judged) | absent, null, empty, `default`, or a ServiceAccount the release manifest renders | any other name, and a value that is no text |
 | a Secret of `type: kubernetes.io/service-account-token` | its `kubernetes.io/service-account.name` is a ServiceAccount the release manifest renders, in the release namespace | any other account (`default` included), no account, another namespace |
+| a `Deployment`, `StatefulSet` or `ReplicaSet` without a `serviceAccountName` | its live object names no account, `default`, or a ServiceAccount the release manifest renders | its live object names any other account |
 | a ServiceAccount in a hook | never | always: helm deletes and recreates an existing object of a hook's name |
 
 A ServiceAccount counts as rendered under the same conditions as a Secret above: `apiVersion: v1`, in the release
@@ -558,6 +564,12 @@ the operator Secret is written and before the install. The message names objects
 account with the name of an account another release owns passes this check and fails the install: helm does not take over
 an object it does not own, and the operator does not ask it to.
 
+**Live account.** The API server copies `serviceAccountName` into the deprecated `serviceAccount`, and helm does not own
+the copy. A release that only leaves the name out therefore does not take the account away from a running workload.
+`WorkloadLiveServiceAccounts` reads the live object of each such template and refuses the deploy until the chart renders
+an explicit `serviceAccountName: default` or an account of the release. `DaemonSet`, `Job` and `CronJob` are not read:
+the operator's role grants nothing on them, so a workload chart cannot install them.
+
 **Projected tokens.** A projected `serviceAccountToken` volume has no account field; it always holds a token of the pod's
 own account. The rule for pod specs therefore covers it.
 
@@ -567,10 +579,34 @@ and the install is rolled back; the render tests of that chart pin it. An operat
 developer's cluster-admin kubeconfig) does not have this protection.
 
 **What a chart needs.** Render the account the pods name (`serviceAccount.create: true` in the usual chart scaffold), or
-name none. A chart set to `serviceAccount.create: false` with the name of an account from outside its release is refused.
+render `serviceAccountName: default`. Naming none is enough only for a workload that never ran under another account. A chart set to `serviceAccount.create: false` with the name of an account from outside its release is refused.
 The rule came with no transition period: such a workload keeps its running revision and fails its next deploy.
 
-Tests: `WorkloadServiceAccountsTests.cs`, `WorkloadReconcilerTests/ServiceAccountTests.cs`.
+**Not covered.** The check judges what the dry run rendered, and the install renders the chart again. A chart whose
+output differs between the two, because a `lookup` result changes in between or because it uses `rand*`, `now` or
+`uuidv4`, can install an account this check did not see. The same holds for the Secret references above.
+
+Tests: `WorkloadServiceAccountsTests.cs`, `WorkloadLiveServiceAccountsTests.cs`,
+`WorkloadReconcilerTests/ServiceAccountTests.cs`, `Services/PodTemplateServiceAccountTests.cs`.
+
+## Files under crds/
+
+Helm creates every object of a chart's `crds/` files, whatever its kind, before the manifest and outside of it. The
+checks of the ServiceAccounts and of the Secret references judge the manifest and the hooks only.
+
+**Invariant.** For every workload kind and in every allow-list mode, `Audit` included:
+
+| Chart | `crds/` files of the chart and its sub-charts |
+|---|---|
+| not on `ClusterScopedCharts` | never installed (`--skip-crds`); when there are any, a Warning names the chart |
+| on `ClusterScopedCharts` | installed, and every object must be a `CustomResourceDefinition` of `apiextensions.k8s.io` |
+
+`helm show crds` on the downloaded archive lists the files, sub-charts included. `WorkloadChartCrds` refuses any other
+object, a list, a document that is no plain tree and a document separator with text behind it (Kubernetes and YAML read
+it differently), with `WorkloadChartCrdsException`, before the operator Secret is written and before the install. A
+third-party chart that needs its CRDs goes on `ClusterScopedCharts`, also while the cluster runs in `Audit`.
+
+Tests: `WorkloadChartCrdsTests.cs`, `WorkloadReconcilerTests/ChartCrdsTests.cs`.
 
 ## Workload Allow-List: the Operator's Second Gate
 
@@ -588,22 +624,23 @@ by these checks, in `Reconcilers/WorkloadAllowList.cs`:
 | `WorkloadAllowList:HelmRepositories` | The workload's repository URL, normalised like the controller (scheme and host lower case, default port and trailing slash dropped; user info, query or fragment never match). | Before the secret, `helm repo add` and every helm run. |
 | `WorkloadAllowList:ImageRegistries` | Every value of a key `image` in every object of the manifest and of every hook (containers, initContainers, ephemeralContainers, CronJob and Job templates, custom resources), and image volumes (`image.reference`). By Docker's reference rules: no registry means `docker.io`, one segment means `docker.io/library/…`, a first segment with a dot, a port, `localhost` or an upper-case letter is the registry; matching on segment boundaries. A reference that is no valid reference is refused. ConfigMaps and Secrets carry no pod specs and are skipped. | After the dry run, before the real install. |
 | `WorkloadAllowList:TargetNamespace` | No `metadata.namespace` other than the workload's namespace. | Same. |
-| `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The chart's own `crds/` files (from `chart.files` of the dry run) count as cluster-scoped objects too, and an enforcing operator installs an unlisted chart with `--skip-crds`, so the `crds/` directories of sub-charts (not in the JSON) are never installed either. | Same. |
+| `WorkloadAllowList:ClusterScopedCharts` | No cluster-scoped object unless (repository, chart) is on `ClusterScopedCharts`. The scope comes from API discovery (`IDeploymentSiteKubernetesGateway.IsNamespacedKindAsync`); a kind whose scope cannot be determined counts as cluster-scoped. The chart's own `crds/` files (from `chart.files` of the dry run) count as cluster-scoped objects too, and an unlisted chart is installed with `--skip-crds` in every mode, see [Files under crds/](#files-under-crds). | Same. |
 | `WorkloadAllowList:RenderedManifest` | The release the dry run printed (helm leaves out an empty manifest and empty hooks: that is an empty release; output that is no release at all fails the deploy in every mode, as any failed dry run does); every document is a Kubernetes object with apiVersion and kind; no YAML merge key, no explicit tag on a value (other than `!!str`), no tag on a key and no key text twice in one mapping - each of which the Kubernetes decoder reads differently than YAMLDotNet (there the last of two keys wins); within size limits. Any object with a non-null `items` key is a list for apimachinery, whatever its kind, and helm applies the items instead of the envelope: each item is checked as an object of its own, and an `items` that is no list of objects is refused. | Same. |
 
 Hooks whose every event is a test event (`test`, `test-success`, `test-failure`) are not checked: they run only on
 `helm test`, which the operator never calls. Every other hook is.
 
-**Modes.** `Audit` (the default, also when the mode is unset) changes no deploy and logs each violation as
+**Modes.** `Audit` (the default, also when the mode is unset) refuses no deploy by these rules and logs each violation as
 `Workload allow-list (Audit): workload '…' (rtId …, tenant '…', release '…') would be refused in Enforce - <rule>: <detail>`.
 `Enforce` throws `WorkloadAllowListException`; its message names every rule (at most ten, then a count) and becomes the
 workload's deploy status. Any mode text other than Audit or Enforce stops the operator at start. Logs and messages
 carry rule, object, image and namespace names only, never values or the manifest; a failed dry run drops helm's stdout
 for the same reason (it is the rendered release, Secrets included).
 
-**Same chart.** The real install uses the chart version the dry run rendered - for an unpinned deploy (empty
-`ChartVersion`) and a version range alike - so a chart published, or a repository index refreshed by a concurrent
-deploy, between the two helm calls is not installed unchecked.
+**Same chart.** Every deploy downloads the chart once (`helm pull`), and the dry run, the checks and the real install use
+that archive. A repository that serves other content under the same version, a chart published in between, or an index
+refreshed by a concurrent deploy does not change what is installed. A second dry run on the newest chart (the MCP server
+allow-list exception) downloads that chart again and installs the second archive.
 
 **Not covered (residual for piece E, admission and RBAC).** Pod privileges, hostPath, and a chart whose rendering is not deterministic between the
 dry run and the install: `lookup` results that change in between, or `rand*`, `now` or `uuidv4` reached through `tpl`. A release already running is not torn down when a cluster flips to Enforce; its next helm run is checked.

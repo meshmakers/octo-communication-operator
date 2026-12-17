@@ -30,9 +30,7 @@ public static class WorkloadServiceAccounts
 
         var manifestRoots = Documents(rendered.Manifest, "the rendered manifest", violations);
         var hookRoots = HookDocuments(rendered, violations);
-        var renderedAccounts = manifestRoots
-            .SelectMany(root => CreatedObjectNames(root, AccountKind, releaseNamespace))
-            .ToHashSet(StringComparer.Ordinal);
+        var renderedAccounts = RenderedAccounts(manifestRoots, releaseNamespace);
 
         violations.AddRange(hookRoots.SelectMany(Mappings).Where(IsAccountObject)
             .Select(account => $"a hook renders ServiceAccount '{ObjectName(account)}'"));
@@ -46,35 +44,39 @@ public static class WorkloadServiceAccounts
         return violations;
     }
 
+    internal static HashSet<string> RenderedAccounts(IEnumerable<YamlNode> manifestRoots, string releaseNamespace) =>
+        manifestRoots.SelectMany(root => CreatedObjectNames(root, AccountKind, releaseNamespace))
+            .ToHashSet(StringComparer.Ordinal);
+
+    internal static bool IsAllowedAccountName(string? accountName, HashSet<string> renderedAccounts) =>
+        accountName is null or "" or DefaultAccount || renderedAccounts.Contains(accountName);
+
+    /// <summary>Judges the account keys of every mapping, because a custom resource can carry them outside a pod.</summary>
     private static IEnumerable<string> PodViolations(YamlNode root, HashSet<string> renderedAccounts)
     {
-        foreach (var podSpec in PodSpecs(root))
+        foreach (var mapping in Mappings(root))
         {
             foreach (var accountKey in PodAccountKeys)
             {
-                var accountNode = Child(podSpec, accountKey);
-                if (accountNode is null || IsAllowedPodAccount(accountNode, renderedAccounts))
+                var accountNode = Child(mapping, accountKey);
+                if (accountNode is null || IsFieldOfASchema(mapping, accountNode) ||
+                    IsAllowedPodAccount(accountNode, renderedAccounts))
                 {
                     continue;
                 }
 
-                yield return $"a pod of {OwnerOf(root, podSpec)} runs as ServiceAccount " +
+                yield return $"a pod of {OwnerOf(root, mapping)} runs as ServiceAccount " +
                              $"{Shown((accountNode as YamlScalarNode)?.Value)}, which its release manifest does not render";
             }
         }
     }
 
-    private static bool IsAllowedPodAccount(YamlNode accountNode, HashSet<string> renderedAccounts)
-    {
-        if (accountNode is not YamlScalarNode accountText)
-        {
-            return false;
-        }
+    private static bool IsFieldOfASchema(YamlMappingNode mapping, YamlNode accountNode) =>
+        accountNode is not YamlScalarNode && !IsPodSpec(mapping);
 
-        return WorkloadAllowList.IsNullScalar(accountText) ||
-               accountText.Value is null or "" or DefaultAccount ||
-               renderedAccounts.Contains(accountText.Value);
-    }
+    private static bool IsAllowedPodAccount(YamlNode accountNode, HashSet<string> renderedAccounts) =>
+        accountNode is YamlScalarNode accountText &&
+        (WorkloadAllowList.IsNullScalar(accountText) || IsAllowedAccountName(accountText.Value, renderedAccounts));
 
     private static IEnumerable<string> TokenSecretViolations(YamlNode root, HashSet<string> renderedAccounts,
         string releaseNamespace)
