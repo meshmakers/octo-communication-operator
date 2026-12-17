@@ -48,9 +48,9 @@ public static class WorkloadAllowList
     /// <summary>Rule: the rendered manifest must be readable as plain Kubernetes objects.</summary>
     public const string RenderedManifestRule = "WorkloadAllowList:RenderedManifest";
 
-    private const int MaxDepth = 64;
+    internal const int MaxDepth = 64;
     private const string StringTag = "tag:yaml.org,2002:str";
-    private const int MaxNodes = 200_000;
+    internal const int MaxNodes = 200_000;
 
     private static readonly string[] DockerHubAliases = ["index.docker.io", "registry-1.docker.io", "registry.hub.docker.com"];
     private static readonly string[] NullLiterals = ["", "~", "null", "Null", "NULL"];
@@ -151,27 +151,15 @@ public static class WorkloadAllowList
     private static void ReadObjects(string manifest, string source, List<(YamlMappingNode, string)> objects,
         List<WorkloadAllowListViolation> violations)
     {
-        if (string.IsNullOrWhiteSpace(manifest))
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
         {
-            return;
+            violations.Add(new WorkloadAllowListViolation(RenderedManifestRule, $"the {source} {documents.Problem}"));
         }
 
-        var stream = new YamlStream();
-        try
+        foreach (var root in documents.Roots)
         {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            // Duplicate keys, broken syntax, an alias to nothing: what YAMLDotNet cannot read is not judged.
-            violations.Add(new WorkloadAllowListViolation(RenderedManifestRule,
-                $"the {source} cannot be read as YAML"));
-            return;
-        }
-
-        foreach (var document in stream.Documents)
-        {
-            switch (document.RootNode)
+            switch (root)
             {
                 case YamlMappingNode mapping:
                     objects.Add((mapping, source));

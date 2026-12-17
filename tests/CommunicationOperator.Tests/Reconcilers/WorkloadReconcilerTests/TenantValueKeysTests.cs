@@ -88,6 +88,17 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
         await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
     }
 
+    /// <summary>Helm can miss a NUL far behind the first document and merges the document that follows it.</summary>
+    [Test]
+    public async Task ValuesYaml_DeniedKeyBehindANul_IsRefusedBeforeAnything()
+    {
+        RenderAdapter();
+        var longComment = "#" + new string('x', 9000) + "\n";
+        var valuesYaml = "replicaCount: 1\n...\n" + longComment + "\0\n---\nimage:\n  tag: old\n";
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), "image.tag");
+    }
+
     [Test]
     public async Task AllowedKeys_StillDeploy()
     {
