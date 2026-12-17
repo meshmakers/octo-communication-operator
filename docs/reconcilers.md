@@ -457,7 +457,9 @@ go into.
   overlapping deploy wrote later. The Secret of an operator that died before or during the upgrade is removed by the
   next successful deploy.
 - **The name stays inside the cluster.** The random part is redacted from helm's output (`HelmException`), from errors
-  of the Secret calls, from the pod diagnostics and from every status, progress and scale report to the controller
+  of the Secret calls, from the pod diagnostics, from every refusal that names rendered objects (allow-list in both
+  modes, MCP server allow-list, mode bounds, Secret references), from errors of the Deployment calls that scale or own
+  a release, and from every status, progress and scale report to the controller
   (`OperatorHubService`), and no log line above Debug carries it. `OperatorSecretName.Redact` is the one rule; it also
   covers a name cut at the end of a truncated message.
 
@@ -468,7 +470,8 @@ older revision does not find its Secret, because the successful deploy removed i
 **Condition.** Pods must not be able to read the Secrets of the namespace through their own service account; that is
 set by the operator's role bindings in `octo-helm-core`, not here.
 
-Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `OperatorSecretNameTests.cs`,
+Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `WorkloadReconcilerTests/OperatorSecretNameLogTests.cs`,
+`OperatorSecretNameTests.cs`,
 `OperatorHubServiceTests/WorkloadDeployedAsyncTests` (`ReportsToTheController_NeverCarryTheRandomPartOfASecretName`).
 
 **Rollout.** This rule and the check of the rendered Secret references ship in one operator release: the random name

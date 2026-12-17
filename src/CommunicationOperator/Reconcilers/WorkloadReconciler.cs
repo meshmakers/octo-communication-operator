@@ -750,7 +750,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "{Guard}: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
             guard, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
@@ -820,7 +820,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "MCP server allow-list: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
             workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
@@ -874,14 +874,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 _logger.LogWarning(
                     "Workload allow-list (Audit): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') would be refused in Enforce - {Violation}",
                     workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
-                    violation.ToString());
+                    OperatorSecretName.Redact(violation.ToString()));
             }
 
             return;
         }
 
         const int shown = 10;
-        var text = string.Join("; ", violations.Take(shown).Select(v => v.ToString()));
+        var text = OperatorSecretName.Redact(
+            string.Join("; ", violations.Take(shown).Select(violation => violation.ToString())));
         if (violations.Count > shown)
         {
             text += $"; and {violations.Count - shown} more";
@@ -1386,11 +1387,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
         if (existingSecret is not null && !owner.Owns(existingSecret.Metadata))
         {
+            var loggedSecretName = OperatorSecretName.Redact(secretName);
             _logger.LogError(
                 "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload '{WorkloadName}' (rtId {WorkloadRtId}); deploy refused",
-                secretName, ns, workload.WorkloadName, workload.WorkloadRtId);
+                loggedSecretName, ns, workload.WorkloadName, workload.WorkloadRtId);
             throw new WorkloadSecretReferenceException(
-                $"Secret '{secretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
+                $"Secret '{loggedSecretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
                 "the operator neither replaces nor deletes it.");
         }
 
@@ -1746,9 +1748,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
         catch (Exception e)
         {
-            _logger.LogWarning(e,
-                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant",
-                release);
+            _logger.LogWarning(
+                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant: {Reason}",
+                release, OperatorSecretName.Redact(e.ToString()));
         }
     }
 
