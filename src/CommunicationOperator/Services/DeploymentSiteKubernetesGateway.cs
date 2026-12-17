@@ -60,6 +60,50 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
     public Task DeleteSecretAsync(string @namespace, string name, CancellationToken cancellationToken = default) =>
         _kubernetesClient.CoreV1.DeleteNamespacedSecretAsync(name, @namespace, cancellationToken: cancellationToken);
 
+    public async Task<IReadOnlyList<V1ObjectMeta>> ListSecretMetadataAsync(string @namespace, string labelSelector,
+        CancellationToken cancellationToken = default)
+    {
+        var secrets = await _kubernetesClient.CoreV1.ListNamespacedSecretAsync(@namespace,
+            labelSelector: labelSelector, cancellationToken: cancellationToken);
+        return secrets.Items.Select(secret => secret.Metadata).ToArray();
+    }
+
+    public Task SetSecretLabelAsync(string @namespace, string name, string label, string value,
+        CancellationToken cancellationToken = default)
+    {
+        var labelPatch = new
+        {
+            metadata = new { labels = new Dictionary<string, string> { [label] = value } },
+        };
+        var patch = new V1Patch(KubernetesJson.Serialize(labelPatch), V1Patch.PatchType.MergePatch);
+        return _kubernetesClient.CoreV1.PatchNamespacedSecretAsync(patch, name, @namespace,
+            fieldManager: FieldManagerName, cancellationToken: cancellationToken);
+    }
+
+    public async Task<IReadOnlySet<string>> GetSecretNamesInUseAsync(string @namespace,
+        IReadOnlyCollection<string> secretNames, CancellationToken cancellationToken = default)
+    {
+        var deployments = await _kubernetesClient.AppsV1.ListNamespacedDeploymentAsync(@namespace,
+            cancellationToken: cancellationToken);
+        var pods = await _kubernetesClient.CoreV1.ListNamespacedPodAsync(@namespace,
+            cancellationToken: cancellationToken);
+        return SecretNamesIn(deployments.Items, pods.Items, secretNames);
+    }
+
+    internal static IReadOnlySet<string> SecretNamesIn(IEnumerable<V1Deployment> deployments, IEnumerable<V1Pod> pods,
+        IReadOnlyCollection<string> secretNames)
+    {
+        var deploymentSpecs = deployments.Select(deployment => KubernetesJson.Serialize(deployment.Spec));
+        var livePodSpecs = pods
+            .Where(pod => pod.Metadata?.DeletionTimestamp is null)
+            .Select(pod => KubernetesJson.Serialize(pod.Spec));
+        var liveSpecs = deploymentSpecs.Concat(livePodSpecs).ToArray();
+
+        return secretNames
+            .Where(secretName => liveSpecs.Any(spec => spec.Contains(secretName, StringComparison.Ordinal)))
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>
     ///     Field manager this operator writes under when it patches an object outside helm (AB#5325).
     /// </summary>

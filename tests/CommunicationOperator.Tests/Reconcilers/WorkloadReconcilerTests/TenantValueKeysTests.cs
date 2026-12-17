@@ -315,29 +315,48 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
             ChartName = chartName,
         };
 
+    /// <summary>
+    ///     Which operator secrets each kind gets and whether its own values are judged, for both flag values. A
+    ///     workload without the flag still gets the broker password and the secrets its chart reads and is not judged.
+    /// </summary>
     [Test]
-    public async Task EveryKind_IsJudgedExactlyWhenTheOperatorGivesItASecret()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task EveryKind_SecretsAndJudgement(bool receivesClusterSecrets)
     {
         ConfigureEveryOperatorSecret();
+        string[] secretsWithoutTheFlag = ["secrets.ironOcrLicenseKey", "secrets.rabbitmq"];
         var deniedOverride = new[] { new ValueOverrideDto { Path = "image.tag", Value = "old" } };
         var unknownKind = (WorkloadTypeDto)99;
-        var kindsNotJudged = new List<WorkloadTypeDto>();
 
         foreach (var workloadType in Enum.GetValues<WorkloadTypeDto>().Append(unknownKind))
         {
-            var workload = AdapterDto(true, overrides: deniedOverride) with { WorkloadType = workloadType };
-            var getsOperatorSecret = WorkloadReconciler.AppendClusterSecrets([], workload.ReceivesClusterSecrets,
-                workloadType, Options, workload.ChartName).Any(valueOverride => valueOverride.IsSecret);
-            var isJudged = WorkloadTenantValueKeys.Violations(workload).Count > 0;
-
-            await Assert.That(isJudged).IsEqualTo(getsOperatorSecret).Because($"kind {workloadType}");
-            if (!isJudged)
+            var workload = AdapterDto(receivesClusterSecrets, overrides: deniedOverride) with
             {
-                kindsNotJudged.Add(workloadType);
+                WorkloadType = workloadType,
+            };
+            var secretPaths = WorkloadReconciler.AppendClusterSecrets([], receivesClusterSecrets, workloadType, Options,
+                    workload.ChartName)
+                .Where(valueOverride => valueOverride.IsSecret)
+                .Select(valueOverride => valueOverride.Path)
+                .ToArray();
+            var isJudged = WorkloadTenantValueKeys.Violations(workload).Count > 0;
+            var isAgentHost = workloadType == WorkloadTypeDto.AgentHost;
+
+            await Assert.That(isJudged).IsEqualTo(receivesClusterSecrets && !isAgentHost).Because($"kind {workloadType}");
+            if (isAgentHost)
+            {
+                await Assert.That(secretPaths).IsEmpty();
+            }
+            else if (!receivesClusterSecrets)
+            {
+                await Assert.That(secretPaths).IsEquivalentTo(secretsWithoutTheFlag).Because($"kind {workloadType}");
+            }
+            else
+            {
+                await Assert.That(secretPaths.Intersect(secretsWithoutTheFlag).Count()).IsEqualTo(2);
             }
         }
-
-        await Assert.That(kindsNotJudged).IsEquivalentTo(new[] { WorkloadTypeDto.AgentHost });
     }
 
     [Test]

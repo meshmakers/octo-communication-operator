@@ -67,8 +67,10 @@ the `WorkloadReconciler` over the `helm` CLI.
 - `Reconcilers/WorkloadOverrideYamlBuilder` — turns the structured
   `ValueOverride[]` from the controller into a `values-overrides.yaml`
   file. Secret-flagged entries become a `valueFrom: secretKeyRef`
-  envelope pointing at the operator-owned `{release}-octo-secrets`
-  Kubernetes Secret. Non-secret entries become literal values. Nested
+  envelope pointing at the operator-owned Kubernetes Secret
+  (`{release}-octo-secrets`, or a random name for a workload with cluster secrets, see
+  [Operator Secret of a Workload with Cluster Secrets](#operator-secret-of-a-workload-with-cluster-secrets)).
+  Non-secret entries become literal values. Nested
   dotted paths (e.g. `oauth.clientSecret`) become nested maps.
 - `Reconcilers/WorkloadReconciler` — the orchestrator:
   1. Checks the Helm repository URL against the workload allow-list
@@ -216,7 +218,7 @@ the `WorkloadReconciler` over the `helm` CLI.
 
   Injected entries are put in front of the entity's own overrides, so an entity-supplied override on
   the same path still wins. Secret-flagged values then flow through the normal pipeline: materialised
-  into `{release}-octo-secrets` and referenced from the chart via `valueFrom.secretKeyRef`. Each
+  into the operator Secret of the release and referenced from the chart via `valueFrom.secretKeyRef`. Each
   adapter chart's `secrets.*` block must accept both plaintext strings (legacy) and `valueFrom` maps
   for this to work; see the `octo-mesh.secretEnv` helper in the `octo-mesh-adapter` and
   `octo-eda-adapter` charts' `templates/_helpers.tpl`.
@@ -382,17 +384,26 @@ repository check and before `AppendClusterSecrets`, so a refused deploy writes n
 starts no helm run. It applies in every mode of the workload allow-list (it has no Audit mode), and the operator's own
 `--set` values and context layer are not judged. Workloads without `ReceivesClusterSecrets` are not judged by it.
 
+**Open part of AB#11199.** A workload without the flag is not judged, although the operator gives it the broker password
+(`secrets.rabbitmq`) and, by chart name, the OCR licence key or the Dash0 ingest token. That part follows in its own
+change.
+
 An agent host (`WorkloadTypeDto.AgentHost`) is not judged either, also with `ReceivesClusterSecrets` set: the operator
 gives it no secret at all. `WorkloadReconciler.MayReceiveOperatorSecrets` is the one rule behind both, so with the flag
 set every kind that can get an operator secret is judged, and so is a new kind until it is excluded there. A workload that changes its
 kind to agent host, or names the mesh adapter chart as one, gets no cluster secret: `{release}-octo-secrets` is replaced
 as a whole (or removed), and helm does not reuse the values of the earlier release because every deploy passes the
-context values file. Tests: `TenantValueKeysTests` (`EveryKind_IsJudgedExactlyWhenTheOperatorGivesItASecret`,
+context values file. Tests: `TenantValueKeysTests` (`EveryKind_SecretsAndJudgement` for both flag values,
 `AgentHostOverAnEarlierAdapterRelease_*`, `AgentHostWithoutValuesOverAnEarlierAdapterRelease_*`).
 
+The check sees the values of this deploy, never those of the installed release. A flag switched on, or a kind changed,
+over a release nobody judged is therefore covered by the next section: the new deploy is judged, and the installed
+release cannot name the Secret it writes.
+
 A reconciliation that finds its desired state already deployed (AB#6471) returns before the check: a release
-installed before this rule with a refused key keeps running until its next deploy or changed reconciliation, which
-is then refused. Tests: `WorkloadReconcilerTests/TenantValueKeysTests.cs`.
+installed before this rule with a refused key keeps running, with the Secret it has, until its next deploy or changed
+reconciliation, which is then refused. An operator upgrade alone redeploys no such release. Tests:
+`WorkloadReconcilerTests/TenantValueKeysTests.cs`.
 
 **Required rollout order.** A workload with `ReceivesClusterSecrets` whose own values set a key outside the list is
 refused from this operator version on, so such a workload must drop the key or `ReceivesClusterSecrets` before the
@@ -400,6 +411,48 @@ operator is rolled out. Known case: the meshmakers-app accounting host (`Meshmak
 `seed-data/entities.yaml`) sets `ReceivesClusterSecrets: true` with ten ValueOverrides outside the list (`publicUri`,
 `rootTenantId`, `clientId`, `authorityUrl`, `apiUrl` and the service URLs); every changed deploy of it is refused until
 its seed changes. The running release keeps running.
+
+## Operator Secret of a Workload with Cluster Secrets
+
+AB#11199. The value keys are judged on the deploy that hands out the cluster secrets, but the release already installed
+may be one nobody judged: deployed without the flag, as another kind, or before the rule.
+
+**Invariant.** No pod and no helm revision from before a deploy can name the Secret the cluster secrets of that deploy
+go into.
+
+- A deploy that hands out cluster secrets (`WorkloadReconciler.GetsClusterSecrets`) writes a new Secret
+  `{release}-cs{128-bit random}-octo-secrets` and passes that name to the chart in the values. It writes nothing into
+  `{release}-octo-secrets` and changes no earlier Secret. Every other workload keeps `{release}-octo-secrets`.
+- **After a successful deploy** every operator Secret of the release that existed before it is removed, the fixed one
+  included, also when an earlier operator version wrote it. Until then a rollback finds its Secret. When one cannot be
+  removed the deploy reports an error although the release runs; deploy the workload again.
+- **After a failed upgrade** the Secret of that deploy is marked (`octo-mesh.meshmakers.io/deploy-failed`), and every
+  marked one that no pod and no Deployment in the namespace names is removed. The Secret of the revision helm rolled
+  back to is never marked. One that is still named stays until the next deploy looks again, so failed deploys do not
+  pile up Secrets.
+- **Overlap and restart.** One pod runs one deploy per release at a time; across operator pods helm's release lock
+  serialises the upgrades. A deploy removes only Secrets that existed before it wrote its own, so it never takes one an
+  overlapping deploy wrote later. The Secret of an operator that died before or during the upgrade is removed by the
+  next successful deploy.
+- **The name stays inside the cluster.** The random part is redacted from helm's output (`HelmException`), from errors
+  of the Secret calls, from the pod diagnostics and from every status, progress and scale report to the controller
+  (`OperatorHubService`), and no log line above Debug carries it. `OperatorSecretName.Redact` is the one rule; it also
+  covers a name cut at the end of a truncated message.
+
+**Cost.** Every real deploy of a workload with cluster secrets changes its pod template and restarts its pods. A
+reconciliation with an unchanged desired state still runs no helm and restarts nothing. A manual `helm rollback` to an
+older revision does not find its Secret, because the successful deploy removed it; deploy the workload instead.
+
+**Condition.** Pods must not be able to read the Secrets of the namespace through their own service account; that is
+set by the operator's role bindings in `octo-helm-core`, not here.
+
+Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `OperatorSecretNameTests.cs`,
+`OperatorHubServiceTests/WorkloadDeployedAsyncTests` (`ReportsToTheController_NeverCarryTheRandomPartOfASecretName`).
+
+**Rollout.** This rule and the check of the rendered Secret references ship in one operator release: the random name
+alone does not stop a release from naming another release's fixed Secret. Deploy every workload with
+`ReceivesClusterSecrets` once after the operator upgrade (a reconciliation is not enough), so that its value keys are
+judged and its fixed Secret is gone.
 
 ## Workload Allow-List: the Operator's Second Gate
 

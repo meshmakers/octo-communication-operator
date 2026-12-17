@@ -83,6 +83,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     private readonly OperatorOptions _options;
     private readonly IOptionsMonitor<WorkloadAllowListOptions> _allowList;
     private readonly ILogger<WorkloadReconciler> _logger;
+    private readonly OperatorSecretCleanup _secretCleanup;
 
     // Tracks the cancellation source of every in-flight DeployAsync so that
     // a concurrent UndeployAsync for the same release can abort the running
@@ -147,6 +148,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         _options = options.Value;
         _allowList = allowList;
         _logger = logger;
+        _secretCleanup = new OperatorSecretCleanup(gateway, logger);
     }
 
     /// <summary>
@@ -289,7 +291,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         CancellationToken cancellationToken)
     {
         var ns = ResolveNamespace(workload.WorkloadType);
-        var secretName = SecretName(release);
+        var usesRandomSecretName = GetsClusterSecrets(workload);
+        var secretName = usesRandomSecretName ? OperatorSecretName.NewRandom(release) : SecretName(release);
 
         _logger.LogInformation(
             "Deploying workload: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}' (rtId {WorkloadRtId}), chart '{ChartName}:{ChartVersion}', release '{Release}' in namespace '{Namespace}'",
@@ -346,8 +349,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
             //    The resulting overrides flow through the normal secret-flagged
-            //    path: materialized into {release}-octo-secrets, referenced from
-            //    the chart via valueFrom secretKeyRef.
+            //    path: materialized into this deploy's operator Secret, referenced
+            //    from the chart via valueFrom secretKeyRef.
             workload = workload with
             {
                 Values = AppendClusterSecrets(workload.Values, workload.ReceivesClusterSecrets,
@@ -562,8 +565,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 // Materialize / refresh the operator-owned secret. We replace it every deploy so a value rotation
                 // propagates without manual intervention. When no secret-flagged overrides exist, ensure any
-                // leftover secret from a previous deploy is removed.
-                await ReconcileSecretAsync(ns, secretName, workload, ownerReference, deployToken);
+                // leftover secret from a previous deploy is removed. Cluster secrets go into a Secret of a new
+                // name instead, because the installed release, which nobody judged, can name the fixed one.
+                var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release, workload.WorkloadRtId,
+                    secretName, deployToken);
+                await ReconcileSecretAsync(ns, release, secretName, workload, ownerReference, deployToken);
 
                 // Start the live watcher BEFORE the real install begins. The
                 // watcher polls the cluster every few seconds and pushes any
@@ -588,12 +594,25 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
                                    !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
                                        allowList);
-                    await _helm.UpgradeInstallAsync(release, chartRef,
-                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
-                        skipCrds);
+                    try
+                    {
+                        await _helm.UpgradeInstallAsync(release, chartRef,
+                            chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
+                            skipCrds);
+                    }
+                    catch (HelmException) when (usesRandomSecretName)
+                    {
+                        await _secretCleanup.RemoveFailedAsync(ns, release, workload.WorkloadRtId, secretName);
+                        throw;
+                    }
+
                     // Only after the install: the Deployments the reference is written to are
                     // created by helm, so there is nothing to stamp before this point.
                     await ApplyDeploymentSiteOwnerReferenceAsync(release, ns, ownerReference, deployToken);
+                    // Until here a rollback needs them.
+                    await _secretCleanup.RemoveAsync(ns, release, earlierSecretNames,
+                        $"Release '{release}' is deployed, but an earlier operator Secret of it could not be removed; " +
+                        "deploy the workload again", deployToken);
                 }
                 catch (HelmException ex) when (HelmFieldOwnershipConflict.IsFieldOwnershipConflict(ex.StdErr))
                 {
@@ -628,7 +647,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     string diagnostics;
                     try
                     {
-                        diagnostics = await _diagnostics.CollectAsync(ns, release, deployStartedUtc, diagCts.Token);
+                        diagnostics = OperatorSecretName.Redact(
+                            await _diagnostics.CollectAsync(ns, release, deployStartedUtc, diagCts.Token));
                     }
                     catch (Exception diagEx)
                     {
@@ -1225,7 +1245,6 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     {
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
         var ns = ResolveNamespace(workload.WorkloadType);
-        var secretName = SecretName(release);
 
         _logger.LogInformation(
             "Undeploying workload: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}' (rtId {WorkloadRtId}), release '{Release}'",
@@ -1264,10 +1283,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         await _helm.UninstallAsync(release, ns, cancellationToken);
 
-        if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
-        {
-            await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
-        }
+        var secretNames = await _secretCleanup.FindEarlierAsync(ns, release, workload.WorkloadRtId,
+            currentSecretName: null, cancellationToken);
+        await _secretCleanup.RemoveAsync(ns, release, secretNames,
+            $"Release '{release}' is uninstalled, but an operator Secret of it could not be removed", cancellationToken);
     }
 
     public async Task<int> ScaleAsync(ScaleWorkloadDto workload, CancellationToken cancellationToken)
@@ -1291,7 +1310,20 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         return patched;
     }
 
-    private async Task ReconcileSecretAsync(string ns, string secretName, WorkloadDeployedDto workload,
+    private async Task ReconcileSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
+        V1OwnerReference? ownerReference, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WriteSecretAsync(ns, release, secretName, workload, ownerReference, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw OperatorSecretCleanup.Redacted($"The operator Secret of release '{release}' could not be written", ex);
+        }
+    }
+
+    private async Task WriteSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
         V1OwnerReference? ownerReference, CancellationToken cancellationToken)
     {
         var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
@@ -1300,7 +1332,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         {
             if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
             {
-                _logger.LogInformation("No secret values for release '{Secret}'; removing stale secret", secretName);
+                _logger.LogInformation("No secret values for release '{Release}'; removing stale secret", release);
                 await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
             }
             return;
@@ -1329,8 +1361,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 {
                     ["octo-mesh.meshmakers.io/tenant"] = SanitizeLabelValue(workload.TenantId),
                     ["octo-mesh.meshmakers.io/deployment-site-rt-id"] = workload.DeploymentSiteRtId,
-                    ["octo-mesh.meshmakers.io/workload-rt-id"] = workload.WorkloadRtId,
-                    ["octo-mesh.meshmakers.io/managed-by"] = "communication-operator",
+                    [WorkloadRtIdLabel] = workload.WorkloadRtId,
+                    [ManagedByLabel] = OperatorManagerName,
                 },
                 Annotations = new Dictionary<string, string>
                 {
@@ -1344,8 +1376,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             Data = data,
         };
 
-        _logger.LogInformation("Creating secret '{Secret}' in namespace '{Namespace}' with {Count} entries",
-            secretName, ns, data.Count);
+        _logger.LogInformation(
+            "Creating the operator Secret of release '{Release}' in namespace '{Namespace}' with {Count} entries",
+            release, ns, data.Count);
         await _gateway.CreateSecretAsync(ns, secret, cancellationToken);
     }
 
@@ -1356,6 +1389,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// </summary>
     internal static bool MayReceiveOperatorSecrets(WorkloadTypeDto workloadType) =>
         workloadType != WorkloadTypeDto.AgentHost;
+
+    /// <summary>
+    /// Whether the deploy hands out cluster secrets: then the workload's own values are judged and its operator Secret
+    /// takes a new random name.
+    /// </summary>
+    internal static bool GetsClusterSecrets(WorkloadDeployedDto workload) =>
+        workload.ReceivesClusterSecrets && MayReceiveOperatorSecrets(workload.WorkloadType);
 
     /// <summary>
     /// Returns the workload's existing overrides plus any cluster-credential
@@ -1653,7 +1693,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// SECRET attribute key ring (AB#5536). Same gate as the data-store credentials: a workload
     /// that opts into <c>ReceivesClusterSecrets</c> runs the runtime engine against the cluster's
     /// MongoDB and therefore reads and writes SECRET attribute values, which need the ring. The
-    /// keys are secret-flagged (they land in <c>{release}-octo-secrets</c>); the active key id is
+    /// keys are secret-flagged (they land in the operator Secret); the active key id is
     /// not a secret and renders as a plain value. Keys are emitted in ordinal kid order so the
     /// rendered values file — and with it the helm release — is stable across reconciles.
     /// </summary>
@@ -1695,7 +1735,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     internal static string ReleaseName(string tenantId, string workloadRtId) =>
         K8sNaming.DnsName(K8sNaming.DefaultDnsNameMaxLength, tenantId, workloadRtId);
 
-    internal static string SecretName(string release) => $"{release}-octo-secrets";
+    internal static string SecretName(string release) => OperatorSecretName.Fixed(release);
+
+    internal const string ManagedByLabel = "octo-mesh.meshmakers.io/managed-by";
+    internal const string OperatorManagerName = "communication-operator";
+    internal const string WorkloadRtIdLabel = "octo-mesh.meshmakers.io/workload-rt-id";
 
     /// <summary>
     /// Coerces an arbitrary string into a valid Kubernetes label value.
