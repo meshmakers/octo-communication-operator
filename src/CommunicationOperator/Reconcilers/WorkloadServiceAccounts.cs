@@ -1,6 +1,7 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
 using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestTrees;
 using static Meshmakers.Octo.Communication.Operator.Reconcilers.WorkloadSecretReferences;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;

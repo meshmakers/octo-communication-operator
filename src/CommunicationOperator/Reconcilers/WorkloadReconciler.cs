@@ -508,7 +508,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
                 // The one exception to "a reconciliation lands on the installed version": an unpinned mesh adapter
-                // whose installed chart does not render the cluster's MCP server allow-list moves to the newest chart,
+                // whose installed chart is not proven to render the cluster's MCP server allow-list moves to the newest chart,
                 // which is judged like any other; otherwise every adapter installed before the list would be refused
                 // on its first reconciliation and keep running an image that ignores the list.
                 var reconciledOnInstalledVersion = workload.IsReconciliation &&
@@ -518,7 +518,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     WorkloadMcpServerAllowListProof.Violations(rendered, mcpServerAllowList).Count > 0)
                 {
                     _logger.LogWarning(
-                        "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which does not render the cluster's list; reconciling it to the newest chart",
+                        "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which is not proven to render the cluster's list; reconciling it to the newest chart",
                         workload.WorkloadName, release, chartVersion);
                     chartVersion = workload.ChartVersion;
                     chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);

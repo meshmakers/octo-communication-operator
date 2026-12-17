@@ -265,6 +265,9 @@ internal class RenderedManifestFormsTests
 
         await Assert.That(WorkloadSecretReferences.Violations(release, "t1-own", "t1-own-octo-secrets", "octo")).IsNotEmpty();
         await Assert.That(AgentHostSecretReferences.Violations(release, "t1-own", "t1-own-octo-secrets")).IsNotEmpty();
+        await Assert.That(WorkloadWriteModeBound.Violations(release, "AuditOnly")).IsNotEmpty();
+        await Assert.That(WorkloadMcpServerAllowListProof.Violations(release, "",
+            WorkloadMcpServerAllowListProof.ChartRule.MayRender)).IsNotEmpty();
         await Assert.That(allowListViolations.Select(violation => violation.Rule))
             .Contains(WorkloadAllowList.RenderedManifestRule);
     }
