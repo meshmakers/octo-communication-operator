@@ -99,7 +99,8 @@ public class DeploymentSiteService : IDeploymentSiteService, IOperatorHubCallbac
             // IsRegistered only when the controller call actually ran (AB#6418): IsConnected is
             // true while the connection is still Connecting/Reconnecting.
             deploymentSite.IsRegistered =
-                await _hubInvoker.RegisterDeploymentSiteAsync(entity.Spec.TenantId, entity.Spec.DeploymentSiteRtId);
+                await _hubInvoker.RegisterDeploymentSiteAsync(entity.Spec.TenantId, entity.Spec.DeploymentSiteRtId,
+                    cancellationToken);
             if (deploymentSite.IsRegistered)
             {
                 // Success resets the retry loop's back-off (AB#8160).

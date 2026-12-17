@@ -1,3 +1,4 @@
+using k8s.Models;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
@@ -279,6 +280,136 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
         await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
             default!, default, default, default);
     }
+
+    private static readonly ValueOverrideDto[] AgentHostValuesTheControllerSets =
+    [
+        new() { Path = "secrets.hostClientId", Value = "host-client", IsSecret = true },
+        new() { Path = "secrets.hostClientSecret", Value = "host-secret", IsSecret = true },
+        new() { Path = "agentHost.tenantId", Value = TenantId },
+        new() { Path = "agentHost.hostId", Value = WorkloadRtId },
+        new() { Path = "agentHost.kind", Value = "Container" },
+    ];
+
+    private static readonly string[] OperatorSecretValues =
+        ["rabbit-pwd", "mongo-user-pwd", "mongo-admin-pwd", "crate-pwd", "key-one", "ocr-license", "dash0-token"];
+
+    private void ConfigureEveryOperatorSecret()
+    {
+        Options.BrokerPassword = "rabbit-pwd";
+        Options.IronOcrLicenseKey = "ocr-license";
+        Options.Dash0WebAuthToken = "dash0-token";
+        Options.RootCaCertificate = "root-ca";
+        Options.ClusterSecrets.MongodbUserPassword = "mongo-user-pwd";
+        Options.ClusterSecrets.MongodbAdminPassword = "mongo-admin-pwd";
+        Options.ClusterSecrets.StreamDataPassword = "crate-pwd";
+        Options.ClusterSecrets.SecretEncryptionKeys = new Dictionary<string, string> { ["k1"] = "key-one" };
+        Options.ClusterSecrets.SecretEncryptionActiveKeyId = "k1";
+        Options.ClusterSecrets.SecretEncryptionLegacyV1Key = "key-one";
+    }
+
+    private static WorkloadDeployedDto AgentHostDto(bool receivesClusterSecrets, string chartName,
+        IReadOnlyList<ValueOverrideDto> overrides) =>
+        AdapterDto(receivesClusterSecrets, overrides: overrides) with
+        {
+            WorkloadType = WorkloadTypeDto.AgentHost,
+            ChartName = chartName,
+        };
+
+    [Test]
+    public async Task EveryKind_IsJudgedExactlyWhenTheOperatorGivesItASecret()
+    {
+        ConfigureEveryOperatorSecret();
+        var deniedOverride = new[] { new ValueOverrideDto { Path = "image.tag", Value = "old" } };
+        var unknownKind = (WorkloadTypeDto)99;
+        var kindsNotJudged = new List<WorkloadTypeDto>();
+
+        foreach (var workloadType in Enum.GetValues<WorkloadTypeDto>().Append(unknownKind))
+        {
+            var workload = AdapterDto(true, overrides: deniedOverride) with { WorkloadType = workloadType };
+            var getsOperatorSecret = WorkloadReconciler.AppendClusterSecrets([], workload.ReceivesClusterSecrets,
+                workloadType, Options, workload.ChartName).Any(valueOverride => valueOverride.IsSecret);
+            var isJudged = WorkloadTenantValueKeys.Violations(workload).Count > 0;
+
+            await Assert.That(isJudged).IsEqualTo(getsOperatorSecret).Because($"kind {workloadType}");
+            if (!isJudged)
+            {
+                kindsNotJudged.Add(workloadType);
+            }
+        }
+
+        await Assert.That(kindsNotJudged).IsEquivalentTo(new[] { WorkloadTypeDto.AgentHost });
+    }
+
+    [Test]
+    public async Task AdapterWithTheValuesOfAnAgentHost_IsRefusedBeforeAnything()
+    {
+        RenderAdapter();
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, overrides: AgentHostValuesTheControllerSets),
+            "secrets.hostClientSecret");
+    }
+
+    [Test]
+    [Arguments(true, "octo-mesh-agent-host")]
+    [Arguments(false, "octo-mesh-agent-host")]
+    [Arguments(true, "octo-mesh-adapter")]
+    [Arguments(false, "octo-mesh-adapter")]
+    public async Task AgentHostOverAnEarlierAdapterRelease_ReplacesItsSecretAndGetsNoOperatorSecret(
+        bool receivesClusterSecrets, string chartName)
+    {
+        ConfigureEveryOperatorSecret();
+        RenderAdapter();
+        EarlierReleaseLeftItsSecret();
+        var valuesTexts = new List<string>();
+        var setValues = new List<string>();
+        Helm.When(helm => helm.UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>()))
+            .Do(call =>
+            {
+                valuesTexts.AddRange(call.ArgAt<IReadOnlyList<string>>(4).Select(File.ReadAllText));
+                setValues.AddRange(call.ArgAt<IReadOnlyDictionary<string, string>>(5).Values);
+            });
+
+        await Reconciler.DeployAsync(
+            AgentHostDto(receivesClusterSecrets, chartName, AgentHostValuesTheControllerSets), CancellationToken.None);
+
+        var secretName = WorkloadReconciler.SecretName(WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId));
+        await Gateway.Received(1).DeleteSecretAsync(DeploymentSiteNamespace, secretName, Arg.Any<CancellationToken>());
+        await Gateway.Received(1).CreateSecretAsync(DeploymentSiteNamespace,
+            Arg.Is<V1Secret>(secret => secret.Data.Count == 2 && secret.Data.ContainsKey("secrets.hostClientId") &&
+                                       secret.Data.ContainsKey("secrets.hostClientSecret")),
+            Arg.Any<CancellationToken>());
+        // helm reuses the values of the earlier release only when a deploy passes none; the context file always is one.
+        await Assert.That(valuesTexts).IsNotEmpty();
+        foreach (var operatorSecretValue in OperatorSecretValues)
+        {
+            await Assert.That(valuesTexts.Concat(setValues).Any(text => text.Contains(operatorSecretValue))).IsFalse();
+        }
+    }
+
+    [Test]
+    public async Task AgentHostWithoutValuesOverAnEarlierAdapterRelease_RemovesItsSecretAndStillPassesValues()
+    {
+        ConfigureEveryOperatorSecret();
+        Options.RootCaCertificate = null;
+        RenderAdapter();
+        EarlierReleaseLeftItsSecret();
+
+        await Reconciler.DeployAsync(AgentHostDto(true, "octo-mesh-adapter", []), CancellationToken.None);
+
+        var secretName = WorkloadReconciler.SecretName(WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId));
+        await Gateway.Received(1).DeleteSecretAsync(DeploymentSiteNamespace, secretName, Arg.Any<CancellationToken>());
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Is<IReadOnlyList<string>>(valuesFiles => valuesFiles.Count > 0),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(),
+            Arg.Any<bool>());
+    }
+
+    private void EarlierReleaseLeftItsSecret() =>
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret());
 
     [Test]
     public async Task UnreadableValuesYaml_IsRefused()

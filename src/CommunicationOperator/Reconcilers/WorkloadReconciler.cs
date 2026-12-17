@@ -108,6 +108,26 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// <summary>Prefix of the <c>helm --description</c> text that carries the desired-state fingerprint.</summary>
     internal const string DeployStampPrefix = "octo-deploy:";
 
+    /// <summary>
+    /// The workload kinds this operator deploys with their own handling (namespace, owner reference, secret tiers).
+    /// The single source of both gates: <c>OperatorHubService</c> declares exactly these to the controller (which then
+    /// sends a workload of any other kind to no operator of this build), and <see cref="DeployAsync"/> refuses any
+    /// other kind before a helm run.
+    /// </summary>
+    internal static readonly IReadOnlyList<WorkloadTypeDto> SupportedWorkloadTypes =
+    [
+        WorkloadTypeDto.Adapter,
+        WorkloadTypeDto.Application,
+        WorkloadTypeDto.AdapterPool,
+        WorkloadTypeDto.AgentHost,
+    ];
+
+    /// <summary>
+    /// The kinds the deploy gate admits; <see cref="SupportedWorkloadTypes"/> in production. Tests narrow it to prove
+    /// that the gate follows the declaration and not the enum.
+    /// </summary>
+    internal IReadOnlyList<WorkloadTypeDto> DeclaredWorkloadTypes { get; init; } = SupportedWorkloadTypes;
+
     public WorkloadReconciler(IHelmRunner helm, IDeploymentSiteKubernetesGateway gateway,
         IWorkloadDiagnosticsCollector diagnostics,
         IServiceProvider serviceProvider,
@@ -145,6 +165,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// </summary>
     public async Task DeployAsync(WorkloadDeployedDto workload, CancellationToken cancellationToken)
     {
+        // Only a kind this operator declared to the controller is deployed (one list for the declaration and this
+        // gate). Any other kind - a value appended after this build, or a defined one left out of the declaration -
+        // is never deployed under a default: the namespace, owner reference and secret tiers below depend on the kind.
+        if (!DeclaredWorkloadTypes.Contains(workload.WorkloadType))
+        {
+            throw new InvalidOperationException(
+                $"Workload '{workload.WorkloadName}' has the workload type {(int)workload.WorkloadType}, which this operator does not support. Nothing was installed; update the operator.");
+        }
+
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
         var fingerprint = DesiredStateFingerprint(workload, _options);
 
@@ -475,6 +504,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
 
+                // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
+                // reference its own (always enforced, before any Secret is written or helm installs anything).
+                if (workload.WorkloadType == WorkloadTypeDto.AgentHost)
+                {
+                    ApplyAgentHostSecretReferences(
+                        AgentHostSecretReferences.Violations(rendered, release, secretName), workload, release);
+                }
+
                 // AB#10093: the --set of the lower bound proves nothing by itself - a chart version that does not read
                 // dataPermissions.minimumWriteMode (any octo-mesh-adapter chart before AB#10093, which a workload can
                 // pin) drops it without an error. What the dry run rendered must run at least the bound.
@@ -746,6 +783,28 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             "cluster's operator.mcpServerAllowList and no workload value can set it; a mesh adapter needs a chart " +
             $"version that renders {WorkloadMcpServerAllowListProof.EnvironmentVariable} from " +
             $"{WorkloadContextValuesBuilder.McpServerAllowListPath}.");
+    }
+
+    /// <summary>
+    /// AB#11118: refuses the deploy of an agent host - before any Secret or the real install - whose rendered release
+    /// references a Secret other than its own (<see cref="AgentHostSecretReferences"/>). The message names objects and
+    /// Secret names only, never a value; it becomes the workload's Error status.
+    /// </summary>
+    private void ApplyAgentHostSecretReferences(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var text = string.Join("; ", violations.Take(10));
+        _logger.LogError(
+            "Agent host Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
+        throw new AgentHostSecretReferenceException(
+            $"Agent host '{workload.WorkloadName}' refused: {text}. An agent host may only reference the Secret " +
+            $"'{SecretName(release)}' and the Secrets its chart renders under the release name '{release}'.");
     }
 
     /// <summary>
@@ -1340,6 +1399,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     }
 
     /// <summary>
+    /// Whether the operator gives a workload of this kind any secret of its own. The one rule for both
+    /// <see cref="AppendClusterSecrets"/> and <see cref="WorkloadTenantValueKeys"/>: with
+    /// <c>ReceivesClusterSecrets</c> set, a kind that may receive one is judged by its value keys; a new kind may.
+    /// </summary>
+    internal static bool MayReceiveOperatorSecrets(WorkloadTypeDto workloadType) =>
+        workloadType != WorkloadTypeDto.AgentHost;
+
+    /// <summary>
     /// Returns the workload's existing overrides plus any cluster-credential
     /// overrides the operator can supply, in three tiers. The broker
     /// password (<c>secrets.rabbitmq</c>) is injected unconditionally —
@@ -1362,6 +1429,21 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         WorkloadTypeDto workloadType, OperatorOptions options, string? chartName = null)
     {
         var injected = new List<ValueOverrideDto>(6);
+
+        // An agent host runs AI agent sessions, i.e. code the platform does not control, so its only identity is the
+        // per-workload host client the controller puts on the request. It gets the TLS trust anchor (not secret, no
+        // authority) and nothing else of the operator's: no broker password (it does not use the command bus), no
+        // data-store credentials and no key ring whatever ReceivesClusterSecrets says, no licence or RUM token. The
+        // controller forces the flag off as well; either gate alone is one edit away from a leak.
+        if (!MayReceiveOperatorSecrets(workloadType))
+        {
+            if (string.IsNullOrEmpty(options.RootCaCertificate))
+            {
+                return existing;
+            }
+
+            return [new ValueOverrideDto { Path = "secrets.rootCa", Value = options.RootCaCertificate, IsSecret = false }, .. existing];
+        }
 
         // IronOCR licence key (AB#5449). Gated on the CHART rather than on
         // ReceivesClusterSecrets: that opt-in means "this adapter talks to the
