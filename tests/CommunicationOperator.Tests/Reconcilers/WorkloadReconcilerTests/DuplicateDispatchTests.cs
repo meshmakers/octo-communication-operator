@@ -137,7 +137,11 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var other = Reconciler.DeployAsync(Dto(workloadRtId: "65d5c447b420da3fb12381b2"), CancellationToken.None);
-        await Task.Delay(100);
+        for (var attempt = 0; InstallCalls < 2 && attempt < 50; attempt++)
+        {
+            await Task.Delay(100);
+        }
+
         await Assert.That(InstallCalls).IsEqualTo(2);
 
         release.SetResult();

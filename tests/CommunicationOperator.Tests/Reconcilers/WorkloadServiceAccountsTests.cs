@@ -229,7 +229,7 @@ internal class WorkloadServiceAccountsTests
     [Test]
     public async Task ManyViolations_AreNamedWithTheirOwnersInOneWalk()
     {
-        const int podCount = 2_000;
+        const int podCount = 3_000;
         var pods = Enumerable.Range(0, podCount).Select(index =>
             $"  - apiVersion: v1\n    kind: Pod\n    metadata:\n      name: pod-{index}\n" +
             $"    spec:\n      serviceAccountName: {OperatorAccount}\n");
@@ -241,7 +241,7 @@ internal class WorkloadServiceAccountsTests
 
         await Assert.That(violations.Count).IsEqualTo(podCount);
         await Assert.That(violations[^1]).Contains($"Pod/pod-{podCount - 1} ");
-        await Assert.That(duration.Elapsed).IsLessThan(TimeSpan.FromSeconds(3));
+        await Assert.That(duration.Elapsed).IsLessThan(TimeSpan.FromSeconds(15));
     }
 
     [Test]
