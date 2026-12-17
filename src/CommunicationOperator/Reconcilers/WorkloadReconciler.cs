@@ -1350,6 +1350,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     }
 
     /// <summary>
+    /// Whether the operator gives a workload of this kind any secret of its own. The one rule for both
+    /// <see cref="AppendClusterSecrets"/> and <see cref="WorkloadTenantValueKeys"/>: with
+    /// <c>ReceivesClusterSecrets</c> set, a kind that may receive one is judged by its value keys; a new kind may.
+    /// </summary>
+    internal static bool MayReceiveOperatorSecrets(WorkloadTypeDto workloadType) =>
+        workloadType != WorkloadTypeDto.AgentHost;
+
+    /// <summary>
     /// Returns the workload's existing overrides plus any cluster-credential
     /// overrides the operator can supply, in three tiers. The broker
     /// password (<c>secrets.rabbitmq</c>) is injected unconditionally —
@@ -1378,7 +1386,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         // authority) and nothing else of the operator's: no broker password (it does not use the command bus), no
         // data-store credentials and no key ring whatever ReceivesClusterSecrets says, no licence or RUM token. The
         // controller forces the flag off as well; either gate alone is one edit away from a leak.
-        if (workloadType == WorkloadTypeDto.AgentHost)
+        if (!MayReceiveOperatorSecrets(workloadType))
         {
             if (string.IsNullOrEmpty(options.RootCaCertificate))
             {

@@ -172,7 +172,8 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
         // The check is for agent hosts only; adapters and applications keep their charts' behaviour.
         RenderWith(SecretKeyRefManifest("other-release-octo-secrets"));
 
-        await Reconciler.DeployAsync(Dto(type: WorkloadTypeDto.Adapter), CancellationToken.None);
+        await Reconciler.DeployAsync(Dto(type: WorkloadTypeDto.Adapter, receivesClusterSecrets: false),
+            CancellationToken.None);
 
         await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
@@ -330,7 +331,10 @@ internal class AgentHostWorkloadDeployTests : WorkloadReconcilerTestsBase
             Helm.ClearReceivedCalls();
             if (declared.Contains(type))
             {
-                await Reconciler.DeployAsync(Dto(type: type), CancellationToken.None);
+                // Only an agent host may set these values next to the cluster-secrets flag (WorkloadTenantValueKeys).
+                var receivesClusterSecrets = type == WorkloadTypeDto.AgentHost;
+                await Reconciler.DeployAsync(Dto(type: type, receivesClusterSecrets: receivesClusterSecrets),
+                    CancellationToken.None);
                 await Helm.Received(1).UpgradeInstallAsync(Release, Arg.Any<string>(), Arg.Any<string>(),
                     Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(),
                     Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
