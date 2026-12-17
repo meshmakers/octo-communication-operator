@@ -18,7 +18,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///         </item>
 ///         <item>bound <c>Enforce</c>: every container must carry the literal value <c>Enforce</c>.</item>
 ///     </list>
-///     Init containers run no engine and are not judged. A refused release is never installed.
+///     Containers of hooks are judged the same way, but prove nothing for a manifest without containers. Init containers
+///     run no engine and are not judged. A refused release is never installed.
 /// </summary>
 public static class WorkloadWriteModeBound
 {
@@ -107,8 +108,8 @@ public static class WorkloadWriteModeBound
             return violations;
         }
 
-        var containers = 0;
-        foreach (var (kind, name, podSpec) in PodSpecs(rendered.Manifest, violations))
+        var manifestContainerCount = 0;
+        foreach (var (kind, name, podSpec, isHook) in PodSpecs(rendered, violations))
         {
             if (Child(podSpec, "containers") is not YamlSequenceNode list)
             {
@@ -117,7 +118,7 @@ public static class WorkloadWriteModeBound
 
             foreach (var container in list.Children.OfType<YamlMappingNode>())
             {
-                containers++;
+                manifestContainerCount += isHook ? 0 : 1;
                 var containerName = Scalar(container, "name") ?? "?";
                 var where = $"{kind} '{name}', container '{containerName}'";
                 var verdict = Judge(container, boundRank, environmentVariable, rank, engineDefault);
@@ -129,7 +130,7 @@ public static class WorkloadWriteModeBound
             }
         }
 
-        if (containers == 0 && boundRank >= 2)
+        if (manifestContainerCount == 0 && boundRank >= 2)
         {
             violations.Add($"the release renders no container that carries {environmentVariable}, so the lower bound " +
                            $"{bound} cannot be proven");
@@ -169,18 +170,35 @@ public static class WorkloadWriteModeBound
         return rank(value) >= boundRank ? null : $"runs {environmentVariable}='{value}'";
     }
 
-    internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
-        List<string> violations)
+    internal static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec, bool IsHook)> PodSpecs(
+        HelmRenderedRelease rendered, List<string> violations)
+    {
+        foreach (var (kind, name, podSpec) in PodSpecs(rendered.Manifest, "manifest", violations))
+        {
+            yield return (kind, name, podSpec, false);
+        }
+
+        foreach (var hook in rendered.DeployedHooks)
+        {
+            foreach (var (kind, name, podSpec) in PodSpecs(hook.Manifest, $"hook {hook.Path}", violations))
+            {
+                yield return (kind, name, podSpec, true);
+            }
+        }
+    }
+
+    private static IEnumerable<(string Kind, string Name, YamlMappingNode PodSpec)> PodSpecs(string manifest,
+        string label, List<string> violations)
     {
         var documents = RenderedManifestDocuments.Read(manifest);
         if (documents.Problem is not null)
         {
-            violations.Add($"the rendered manifest {documents.Problem}");
+            violations.Add($"the rendered {label} {documents.Problem}");
         }
 
         if (!documents.Roots.All(WorkloadAllowList.IsPlainTree))
         {
-            violations.Add("the rendered manifest holds a document that is no plain tree (merge key, tag, repeated key or too large)");
+            violations.Add($"the rendered {label} holds a document that is no plain tree (merge key, tag, repeated key or too large)");
         }
 
         foreach (var root in documents.Roots.Where(WorkloadAllowList.IsPlainTree)

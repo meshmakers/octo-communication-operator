@@ -534,8 +534,10 @@ A reconciliation that finds its desired state already deployed (AB#6471) returns
 installed before this rule that references a foreign Secret keeps running until its next deploy or changed
 reconciliation, which is then refused.
 
-Known limitations: a rendered document that is no plain tree is refused in every allow-list mode, so a chart that
-emits merge keys or explicit tags stops deploying; a custom resource that carries a single `container:` (not a
+Known limitations: a rendered document with any form outside the
+[readable subset](#reading-rendered-output-like-kubernetes) is refused in every allow-list mode, so a chart that emits,
+for example, anchors, flow mappings with entries or explicit tags stops deploying; a custom resource that carries a
+single `container:` (not a
 `containers` list) is not judged as a pod spec. As for an agent host, RBAC objects and service-account-token Secrets
 the chart renders, and Secret fields no pod spec reference covers (a CSI `nodePublishSecretRef`), are not judged.
 
@@ -544,38 +546,82 @@ the chart renders, and Secret fields no pod spec reference covers (a CSI `nodePu
 Every check of a dry run judges text, and Kubernetes creates objects. `RenderedManifestDocuments` is the one
 place that turns the manifest or a hook into documents, for `WorkloadSecretReferences`, `AgentHostSecretReferences`,
 `WorkloadAllowList`, `WorkloadWriteModeBound` (write mode, type roles mode, read guard) and
-`WorkloadMcpServerAllowListProof`.
+`WorkloadMcpServerAllowListProof`. All of them read the manifest and every hook except test hooks.
 
-**Invariant.** The checks see exactly the objects Kubernetes creates. The text is split only at lines that begin with
-`---` (a line ends with LF or CRLF), each part is parsed alone, and a part holds at most one document. Text that
-Kubernetes and YAMLDotNet can take differently is refused as a whole, with a reason that quotes nothing of the text.
-A new check of rendered output uses this class and never a `YamlStream` of its own.
+**Invariant.** The checks see exactly the objects Kubernetes creates. Helm and Kubernetes read YAML with go-yaml, the
+operator with YAMLDotNet, and the two do not agree on all of YAML. So only the subset below is read, and everything else
+refuses the release before anything is written, in both allow-list modes, because `WorkloadSecretReferences` judges
+every workload. A new check of rendered output uses this class and never a `YamlStream` of its own.
 
-Compared with the decoder of helm 4.2.4 (apimachinery 0.36.1, `sigs.k8s.io/yaml` 1.6.0, go-yaml 2.4.3):
+**Documents.** The text is split only at lines that begin with `---` (a line ends with LF or CRLF; behind `---` only
+blanks and a comment), and each part holds at most one document. A part with only comments or `null` creates nothing.
 
-| Form | Kubernetes | YAMLDotNet | Here |
-|---|---|---|---|
-| `...`, or `---` after a lone CR, U+0085, U+2028 or U+2029 | no new document; only the first one up to the next `---` line is decoded | new document | refused (more than one document in a part; those line breaks anywhere) |
-| `...` directly before a `---` line | ends the document | same | accepted |
-| `---` with a comment or blanks behind it, CRLF, parts with only comments or `null` | separator; an empty part creates nothing | same | accepted |
-| `---` with other text behind it | error | depends on the text | refused |
-| Several JSON objects in a row, or YAML after a JSON object | each is an object | syntax error | refused |
-| NUL and other control characters | error, or not noticed far behind the first document | not reliably an error | refused |
-| Byte order mark | skipped at the start, not reliably on a later line (a key behind it is lost) | not compared | refused anywhere (helm drops the one at the start of a chart file) |
-| Key text twice in a mapping, also quoted and plain | the last one wins | error or two keys | refused |
-| Key in other case (`Kind`, `Items`) | another key | another key | no difference |
-| Anchor and alias | a copy | the same node | no difference, walked like a copy |
-| Merge key, tags other than `!!str` | applied | not applied | refused per document (`IsPlainTree`) |
-| `items` list on any kind | the items are created, not the object around them | plain data | each check expands it or does not count it, see the section of the check |
+**Forms inside a document** (`RenderedManifestSubset`). It reads the parser events one by one and checks the raw text of
+each, and every character between two of them has to be a blank, a line end, a comment, a sequence dash or the colon of a
+key. It stops at the depth and node limits of the allow-list check, before a tree is built: loading a tree recurses per
+level, and a stack overflow would end the operator for all tenants.
 
-The write mode, type roles, read guard and MCP server list checks judge every object of an `items` list, at any depth.
+| Accepted | Details |
+|---|---|
+| Mappings and sequences in block style | the colon directly behind the key; keys up to 256 characters |
+| `{}` and `[]` | exactly so, without a blank between |
+| A sequence of quoted texts on one line | `["sh", '-c']`, also `["sh","-c"]` |
+| Quoted keys and values | single or double quotes, also folded over several lines; no raw tab, no empty line, only the escapes both readers know (not `\/`) |
+| Literal block texts | `\|` with an optional indent (`\|2`) and `-` or `+`; nothing else on that line, no tab before the first word |
+| Plain (unquoted) values | do not start with a YAML indicator, `---` or `...`; allowed starts are also `-` before a letter, digit, `-`, `.`, `/` or `_` (`--flag`, `-5`) and `:` before a letter or digit (`:8080`); no tab, `: ` or ` #` inside and no colon at the end; may be folded over several lines, of which none is empty or starts with `?` or `#` |
+| Plain keys | start with no indicator, so not with `-` or `:` either; no boolean, number, null or `<<` |
+| Booleans | a plain value only as `true` or `false` |
+| Comments | on their own line or behind a blank |
+
+Refused is everything else, among it: anchors, aliases, merge keys, tags, directives, explicit keys (`?`), flow mappings
+with entries (a whole object as JSON too), every other flow sequence, folded block texts (`>`), `...` lines, plain
+`yes`, `no`, `on`, `off`, `y`, `n` and `True` (go-yaml reads a boolean, YAMLDotNet a text), and a key text twice in a
+mapping. Refused anywhere in the text are control characters, a byte order mark and line breaks other than LF and CRLF.
+
+The type of a plain value is not compared: a number stays its text here (`0644`, `1e3`). No check reads a number.
+
+**When a chart is refused.** The message names the document, the line in the manifest or hook and the form, never a
+value: `the rendered manifest cannot be read as YAML: document 3, line 41: a flow mapping with entries`. `helm template`
+with the same values shows the line. Then, in the chart:
+
+- write a mapping in block style instead of `{a: b}`, and a list in block style or with every item quoted;
+- pass a text from the values through `quote` or `toYaml`, never bare;
+- write out anchors and aliases, and use `|` instead of `>`;
+- put JSON into a quoted text (`toJson | quote`) or a literal block.
+
+**A new chart of our own** has to keep to the table as well, hooks included; test hooks are not read. Its author renders
+it with `helm template` for the default values, for every switch turned on and off, and with annotations, node selectors
+and arguments that go through `toYaml`, and compares the output with the table. A deploy to a local cluster shows the
+message above for the first form that does not fit. Scaffolds often contain the usual offenders: `{{ .Values.x }}`
+without `quote`, `command: [sh, -c]` and `metadata: {name: x}`.
+
+`toYaml` quotes by itself what would be read as a boolean, a number, a date, null or an empty text, and texts with `: `,
+` #`, a blank at the edge or most indicators at the start. It folds long texts, and it writes several lines as a literal
+block and texts with tabs or emoji in double quotes. All of that is accepted. It does not quote, and the author has to:
+
+| `toYaml` output | What to do |
+|---|---|
+| a value that starts with `?`, or with `:` or `-` before another character than named above | `quote` it |
+| a folded text with a word that starts with `?` at the start of a line | `quote` gives one line |
+| a key that starts with `-`, `:` or `?`, or holds a word that starts with `*` | write the key in the template with `quote` |
+| a key longer than 128 characters or with a line break (written as an explicit key) | write the key in the template with `quote`, up to 256 characters |
+| U+2028, U+2029, and with `toJson` U+0085 and the byte order mark | encode the value (`b64enc`) |
+
+Compared with the decoder of helm 4.2.4 (apimachinery 0.36.1, `sigs.k8s.io/yaml` 1.6.0, go-yaml 2.4.3) by reading its
+source, and with helm 4.3.3 and kubectl by a comparison of generated and mutated texts: no accepted text gave another
+tree.
+
+An `items` list on any kind stands for its items: Kubernetes creates those, not the object around them. Each check
+expands it or does not count it, see the section of the check. The write mode, type roles, read guard and MCP server list
+checks judge every object of an `items` list, at any depth. They judge the containers of a hook like those of the
+manifest, so a hook Job of a mesh adapter has to carry the same variables; a hook alone proves nothing for a manifest
+without containers.
+
 A workload's `ValuesYaml` (`WorkloadTenantValueKeys`) is input for helm, not rendered output: helm merges the documents
 between its `---` lines, and the check judges every document YAMLDotNet finds, which includes those, also behind a NUL
 helm does not notice.
 
-Known limitation: a chart that renders one of the refused characters unescaped stops deploying, in every allow-list
-mode. `toYaml` writes U+2028 and U+2029 unescaped, `toJson` U+0085 and the byte order mark; a value that needs one of
-them has to be encoded (`b64enc`). Tests: `RenderedManifestDocumentsTests.cs`.
+Tests: `RenderedManifestDocumentsTests.cs` (documents, hooks), `RenderedManifestFormsTests.cs` (forms).
 
 ## Workload Allow-List: the Operator's Second Gate
 

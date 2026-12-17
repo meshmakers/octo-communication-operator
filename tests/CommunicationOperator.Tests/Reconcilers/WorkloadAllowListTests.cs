@@ -358,13 +358,13 @@ internal class WorkloadAllowListTests
     /// or a namespace; explicit tags likewise.
     /// </summary>
     [Test]
-    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - &c {name: c, image: docker.io/meshmakers/ok:1}\n    - <<: *c\n      name: d\n")]
-    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: !custom evil.io/x\n")]
-    public async Task MergeKeyOrExplicitTag_IsRefused(string manifest)
+    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - &c {name: c, image: docker.io/meshmakers/ok:1}\n    - <<: *c\n      name: d\n", "an anchor or alias")]
+    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n    - name: c\n      image: !custom evil.io/x\n", "a tag")]
+    public async Task MergeKeyOrExplicitTag_IsRefused(string manifest, string refusedForm)
     {
         var violations = await CheckAsync(manifest);
 
-        await AssertRefused(violations, WorkloadAllowList.RenderedManifestRule, "Pod/p");
+        await AssertRefused(violations, WorkloadAllowList.RenderedManifestRule, refusedForm);
     }
 
     /// <summary>Abuse case 9c: what cannot be read is not judged.</summary>
@@ -450,7 +450,7 @@ internal class WorkloadAllowListTests
     public async Task QuotedAnnotationKey_IsAccepted()
     {
         var violations = await CheckAsync(
-            "apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n  annotations:\n    \"helm.sh/hook\": pre-install\n    'example.test/x': y\n");
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n  annotations:\n    \"helm.sh/hook\": pre-install\n    'example.test/x': text\n");
 
         await Assert.That(violations).IsEmpty();
     }

@@ -189,10 +189,17 @@ public class AgentHostSecretReferencesTests
             _ => Reference(c.Form, $"{other}: {OperatorSecret}", $"!!merge m: {{{read}: {Foreign}}}"),
         };
 
+        var refusedForm = c.Variant switch
+        {
+            "inline" => "merge key",
+            "alias" => "an anchor or alias",
+            _ => "a tag"
+        };
+
         var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
 
         await Assert.That(violations.Count).IsEqualTo(1);
-        await Assert.That(violations[0]).Contains("merge key");
+        await Assert.That(violations[0]).Contains(refusedForm);
     }
 
     [Test]
@@ -230,7 +237,7 @@ public class AgentHostSecretReferencesTests
     public async Task ANameThatIsNoPlainValue_IsAViolation()
     {
         var manifest = Deployment("containers:", "  - name: host", "volumes:", "  - name: v", "    secret:",
-            $"      secretName: {OperatorSecret}", "      name: [a, b]");
+            $"      secretName: {OperatorSecret}", "      name: [\"a\", \"b\"]");
 
         var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
 

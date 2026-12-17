@@ -9,8 +9,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     (any case, <c>__</c> or <c>:</c>) must carry exactly the cluster value as a literal. A mesh adapter must render
 ///     <see cref="EnvironmentVariable" /> in every container, because a chart version that does not render it drops the
 ///     operator's <c>--set</c> without an error. Charts that host the MCP nodes may not read <c>envFrom</c>; any other
-///     chart may, unless a ConfigMap or Secret of the same release carries the key. Init containers are not judged. A
-///     refused release is never installed.
+///     chart may, unless a ConfigMap or Secret of the same release carries the key. Containers of hooks are judged the
+///     same way, but prove nothing for a manifest without containers. Init containers are not judged. A refused release is
+///     never installed.
 /// </summary>
 public static class WorkloadMcpServerAllowListProof
 {
@@ -46,10 +47,10 @@ public static class WorkloadMcpServerAllowListProof
         }
 
         var renderedSourceKeys = rule == ChartRule.MayRender
-            ? RenderedSourceKeys(rendered.Manifest)
+            ? RenderedSourceKeys(rendered)
             : new HashSet<string>();
-        var judgedContainers = 0;
-        foreach (var (kind, name, podSpec) in WorkloadWriteModeBound.PodSpecs(rendered.Manifest, violations))
+        var manifestContainerCount = 0;
+        foreach (var (kind, name, podSpec, isHook) in WorkloadWriteModeBound.PodSpecs(rendered, violations))
         {
             if (WorkloadWriteModeBound.Child(podSpec, "containers") is not YamlSequenceNode containers)
             {
@@ -58,7 +59,7 @@ public static class WorkloadMcpServerAllowListProof
 
             foreach (var container in containers.Children.OfType<YamlMappingNode>())
             {
-                judgedContainers++;
+                manifestContainerCount += isHook ? 0 : 1;
                 var containerName = WorkloadWriteModeBound.Scalar(container, "name") ?? "?";
                 foreach (var verdict in Judge(container, clusterValue, rule, renderedSourceKeys))
                 {
@@ -69,7 +70,7 @@ public static class WorkloadMcpServerAllowListProof
             }
         }
 
-        if (judgedContainers == 0 && rule == ChartRule.MustRender)
+        if (manifestContainerCount == 0 && rule == ChartRule.MustRender)
         {
             violations.Add($"the release renders no container that carries {EnvironmentVariable}, so the cluster's " +
                            $"{ClusterValuePath} cannot be proven");
@@ -160,10 +161,11 @@ public static class WorkloadMcpServerAllowListProof
         return null;
     }
 
-    private static HashSet<string> RenderedSourceKeys(string manifest)
+    private static HashSet<string> RenderedSourceKeys(HelmRenderedRelease rendered)
     {
         var sourceKeys = new HashSet<string>(StringComparer.Ordinal);
-        var createdObjects = RenderedManifestDocuments.Read(manifest).Roots
+        var createdObjects = rendered.DeployedHooks.Select(hook => hook.Manifest).Prepend(rendered.Manifest)
+            .SelectMany(manifest => RenderedManifestDocuments.Read(manifest).Roots)
             .Where(WorkloadAllowList.IsPlainTree)
             .SelectMany(RenderedManifestDocuments.CreatedObjects);
         foreach (var root in createdObjects)

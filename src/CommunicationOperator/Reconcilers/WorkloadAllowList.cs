@@ -48,9 +48,9 @@ public static class WorkloadAllowList
     /// <summary>Rule: the rendered manifest must be readable as plain Kubernetes objects.</summary>
     public const string RenderedManifestRule = "WorkloadAllowList:RenderedManifest";
 
-    private const int MaxDepth = 64;
+    internal const int MaxDepth = 64;
     private const string StringTag = "tag:yaml.org,2002:str";
-    private const int MaxNodes = 200_000;
+    internal const int MaxNodes = 200_000;
 
     private static readonly string[] DockerHubAliases = ["index.docker.io", "registry-1.docker.io", "registry.hub.docker.com"];
     private static readonly string[] NullLiterals = ["", "~", "null", "Null", "NULL"];
