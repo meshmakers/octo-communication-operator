@@ -18,7 +18,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     In each of them every <c>name</c> and <c>secretName</c> present must be allowed, whichever key the kubelet reads.
 ///     Allowed are the operator-owned <c>{release}-octo-secrets</c> and the Secrets the chart renders itself in this
 ///     release whose name is the release name or starts with <c>{release}-</c>. A reference without a name, a release
-///     that cannot be read as YAML and a missing rendered release are refused too. Messages carry object kinds, object
+///     that cannot be read as YAML and a missing rendered release are refused too, and so is a rendered document the
+///     Kubernetes decoder reads differently than YAMLDotNet (a merge key <c>&lt;&lt;</c> or <c>!!merge</c> tag, another
+///     explicit tag, a tagged key, a key text twice in one mapping), which could hide a name. Messages carry object kinds, object
 ///     names and Secret names only - never a value.
 /// </summary>
 public static class AgentHostSecretReferences
@@ -173,6 +175,17 @@ public static class AgentHostSecretReferences
 
         foreach (var document in stream.Documents)
         {
+            // Fail closed on anything the Kubernetes decoder (sigs.k8s.io/yaml) reads differently than YAMLDotNet: a
+            // merge key (`<<`, also via an alias) or a `!!merge` tag, which it applies and YAMLDotNet does not
+            // ({secretName: <own>, <<: {name: <foreign>}} would mount the foreign name), any other explicit tag, a
+            // tagged key, and a key text twice in one mapping (there the last one wins).
+            if (!WorkloadAllowList.IsPlainTree(document.RootNode))
+            {
+                violations.Add(
+                    $"the rendered {source} uses a YAML merge key, an explicit tag, a non-text or repeated key, or is too large or deep to check");
+                continue;
+            }
+
             if (document.RootNode is YamlMappingNode root)
             {
                 objects.Add((source, root));
@@ -180,8 +193,11 @@ public static class AgentHostSecretReferences
         }
     }
 
+    // By key text, not by YamlScalarNode equality (which includes the tag: a quoted "name" would be missed);
+    // IsPlainTree has refused tagged and repeated keys before any lookup.
     private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
+        mapping.Children.FirstOrDefault(c =>
+            c.Key is YamlScalarNode k && string.Equals(k.Value, key, StringComparison.Ordinal)).Value;
 
     private static string? Scalar(YamlMappingNode mapping, string key) =>
         Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;

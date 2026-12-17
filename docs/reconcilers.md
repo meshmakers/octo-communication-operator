@@ -162,14 +162,22 @@ the `WorkloadReconciler` over the `helm` CLI.
   check (a key that holds no plain value counts as a reference without a name). Allowed are
   `{release}-octo-secrets` and the Secrets the chart renders itself in this release (`kind: Secret` in the manifest
   or a hook) whose name is the release name or starts with `{release}-`. A reference without a name, a manifest
-  that is no YAML and a missing rendered release are refused too. Always enforced, for agent hosts only; the
+  that is no YAML and a missing rendered release are refused too. So is, fail closed, every rendered document the
+  Kubernetes decoder (`sigs.k8s.io/yaml`) reads differently than YAMLDotNet, the same plain-tree rule as
+  `WorkloadAllowList:RenderedManifest` (`WorkloadAllowList.IsPlainTree`): a YAML merge key `<<` (inline or via an
+  alias) or a `!!merge` tag, which Helm and Kubernetes apply and YAMLDotNet does not (`secret: {secretName:
+  <own>, <<: {name: <foreign>}}` would mount the foreign name), any other explicit tag, a tagged key and a key text
+  twice in one mapping (a quoted and a plain `name`; there the last one wins). Keys are looked up by their text, so
+  a quoted key is read like a plain one. Always enforced, for agent hosts only; the
   message names objects and Secret names, never a value. Not covered: `imagePullSecrets` (the kubelet reads them,
   the pod cannot) and other Secret fields such as a CSI `nodePublishSecretRef`; also not covered are RBAC objects the
   chart renders (a `Role`/`ClusterRole` and its `RoleBinding` that grant access to `secrets`) and service-account-token
   Secrets (`type: kubernetes.io/service-account-token`) the chart renders: this reference check does not read them, so
   that the agent host chart renders none of them is a chart requirement (AB#11119). Tests:
   `AgentHostSecretReferencesTests` (`AbuseCase_ForeignSecretBesideAnAllowedOneInTheSameReference_IsAViolation`, both
-  keys in each form), `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
+  keys in each form; `AbuseCase_MergeKeyCarryingAForeignName_IsAViolation`, inline, alias and `!!merge` in each form;
+  `AbuseCase_QuotedKeyRepeatingTheReadKey_IsAViolation`, `AbuseCase_QuotedReadKeyBesideAnAllowedOtherKey_IsAViolation`),
+  `AgentHostWorkloadDeployTests` (`AbuseCase_ReferenceToAnotherReleasesSecret_*`, one case per form,
   `AbuseCase_ReferenceInAHook_IsRefused`, `AbuseCase_NoRenderedRelease_IsRefused`,
   `Deploy_ReferencesToTheChartsOwnReleaseScopedSecret_AreAllowed`).
 

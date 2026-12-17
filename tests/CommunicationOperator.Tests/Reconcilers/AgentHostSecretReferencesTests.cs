@@ -92,10 +92,10 @@ public class AgentHostSecretReferencesTests
         await Assert.That(violations).IsEmpty();
     }
 
-    /// <summary>One reference of each form that carries both keys; the indent is the reference mapping's.</summary>
-    private static string WithBothKeys(string form, string name, string secretName)
+    /// <summary>One reference of each form with the given key lines; the indent is the reference mapping's.</summary>
+    private static string Reference(string form, params string[] keyLines)
     {
-        string[] Keys(string indent) => [$"{indent}name: {name}", $"{indent}secretName: {secretName}"];
+        string[] Keys(string indent) => keyLines.Select(l => indent + l).ToArray();
         return form switch
         {
             "secretKeyRef" => Deployment(new[]
@@ -115,9 +115,21 @@ public class AgentHostSecretReferencesTests
         };
     }
 
+    /// <summary>One reference of each form that carries both keys.</summary>
+    private static string WithBothKeys(string form, string name, string secretName) =>
+        Reference(form, $"name: {name}", $"secretName: {secretName}");
+
+    private static readonly string[] FormNames = ["secretKeyRef", "secretRef", "secret volume", "projected secret"];
+
+    public static IEnumerable<Func<string>> FormsOnly() => FormNames.Select(f => (Func<string>)(() => f));
+
+    /// <summary>The key the kubelet reads for a form, and the other key of the pair.</summary>
+    private static (string Read, string Other) KeysOf(string form) =>
+        form == "secret volume" ? ("secretName", "name") : ("name", "secretName");
+
     public static IEnumerable<Func<(string Form, bool ForeignInName)>> FormsWithBothKeys()
     {
-        foreach (var form in new[] { "secretKeyRef", "secretRef", "secret volume", "projected secret" })
+        foreach (var form in FormNames)
         {
             yield return () => (form, true);
             yield return () => (form, false);
@@ -143,12 +155,75 @@ public class AgentHostSecretReferencesTests
     }
 
     [Test]
-    [MethodDataSource(nameof(FormsWithBothKeys))]
-    public async Task BothKeysNamingAllowedSecrets_AreAllowed((string Form, bool ForeignInName) c)
+    [MethodDataSource(nameof(FormsOnly))]
+    public async Task BothKeysNamingAllowedSecrets_AreAllowed(string form)
     {
-        var manifest = WithBothKeys(c.Form, OperatorSecret, OperatorSecret);
+        var manifest = WithBothKeys(form, OperatorSecret, OperatorSecret);
 
         await Assert.That(AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret)).IsEmpty();
+    }
+
+    // Kassandra fac73017 (major, security): YAMLDotNet does not apply a YAML merge key, the Kubernetes decoder
+    // (sigs.k8s.io/yaml) does. {<other key>: <own>, <<: {<read key>: <foreign>}} passed the check while the kubelet
+    // read the foreign name. Every merge key form, in each reference form, is refused before any name is read.
+    public static IEnumerable<Func<(string Form, string Variant)>> FormsWithMergeKeys()
+    {
+        foreach (var form in FormNames)
+        {
+            foreach (var variant in new[] { "inline", "alias", "merge tag" })
+            {
+                yield return () => (form, variant);
+            }
+        }
+    }
+
+    [Test]
+    [MethodDataSource(nameof(FormsWithMergeKeys))]
+    public async Task AbuseCase_MergeKeyCarryingAForeignName_IsAViolation((string Form, string Variant) c)
+    {
+        var (read, other) = KeysOf(c.Form);
+        var manifest = c.Variant switch
+        {
+            "inline" => Reference(c.Form, $"{other}: {OperatorSecret}", $"<<: {{{read}: {Foreign}}}"),
+            "alias" => Reference(c.Form, $"{other}: {OperatorSecret}", $"x: &f {{{read}: {Foreign}}}", "<<: *f"),
+            _ => Reference(c.Form, $"{other}: {OperatorSecret}", $"!!merge m: {{{read}: {Foreign}}}"),
+        };
+
+        var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains("merge key");
+    }
+
+    [Test]
+    [MethodDataSource(nameof(FormsOnly))]
+    public async Task AbuseCase_QuotedKeyRepeatingTheReadKey_IsAViolation(string form)
+    {
+        // A quoted and a plain key are one key for the Kubernetes decoder (the last wins). YAMLDotNet's loader rejects
+        // the duplicate today ("cannot be read as YAML"); should it ever load both, IsPlainTree refuses the repeated
+        // key. Either way the reference is refused, never read as the allowed name.
+        var (read, _) = KeysOf(form);
+        var manifest = Reference(form, $"{read}: {OperatorSecret}", $"\"{read}\": {Foreign}");
+
+        var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0].Contains("cannot be read as YAML") || violations[0].Contains("repeated key"))
+            .IsTrue();
+    }
+
+    [Test]
+    [MethodDataSource(nameof(FormsOnly))]
+    public async Task AbuseCase_QuotedReadKeyBesideAnAllowedOtherKey_IsAViolation(string form)
+    {
+        // A lookup by YamlScalarNode equality missed a quoted key and read only the allowed other key.
+        var (read, other) = KeysOf(form);
+        var manifest = Reference(form, $"{other}: {OperatorSecret}", $"\"{read}\": {Foreign}");
+
+        var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains(Foreign);
     }
 
     [Test]
