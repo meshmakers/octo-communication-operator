@@ -10,13 +10,16 @@ namespace Meshmakers.Octo.Communication.Operator.Helm;
 /// <param name="Manifest">The release manifest: the non-hook objects, as multi-document YAML.</param>
 /// <param name="Hooks">The release hooks.</param>
 /// <param name="CrdFiles">The files of the chart's own <c>crds/</c> directory (<c>chart.files</c>). Helm installs them on
-/// the first install, outside manifest and hooks. CRDs of sub-charts are not in the JSON; the reconciler covers them
-/// with <c>--skip-crds</c> in Enforce.</param>
+/// the first install, outside manifest and hooks. CRDs of sub-charts are not in the JSON; the reconciler reads
+/// them with <c>helm show crds</c>, and an unlisted chart that ships any is refused or installed without them.</param>
 public sealed record HelmRenderedRelease(string? ChartVersion, string Manifest, IReadOnlyList<HelmRenderedHook> Hooks,
     IReadOnlyList<string>? CrdFiles = null)
 {
     /// <summary>The chart's <c>crds/</c> files; empty when there are none.</summary>
     public IReadOnlyList<string> CrdFileNames => CrdFiles ?? [];
+
+    /// <summary>The hooks a deploy can create; a test hook runs only on <c>helm test</c>.</summary>
+    public IEnumerable<HelmRenderedHook> DeployedHooks => Hooks.Where(hook => !hook.IsTestOnly);
 }
 
 /// <summary>One hook of a rendered release.</summary>

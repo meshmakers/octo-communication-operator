@@ -88,6 +88,17 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
         await AssertRefusedBeforeAnything(AdapterDto(true, overrides: overrides), path);
     }
 
+    /// <summary>Helm can miss a NUL far behind the first document and merges the document that follows it.</summary>
+    [Test]
+    public async Task ValuesYaml_DeniedKeyBehindANul_IsRefusedBeforeAnything()
+    {
+        RenderAdapter();
+        var longComment = "#" + new string('x', 9000) + "\n";
+        var valuesYaml = "replicaCount: 1\n...\n" + longComment + "\0\n---\nimage:\n  tag: old\n";
+
+        await AssertRefusedBeforeAnything(AdapterDto(true, valuesYaml), "image.tag");
+    }
+
     [Test]
     public async Task AllowedKeys_StillDeploy()
     {
@@ -386,7 +397,7 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
 
     /// <summary>
     ///     Which operator secrets each kind gets and whether its own values are judged, for both flag values. A
-    ///     workload without the flag still gets the broker password and the secrets its chart reads and is not judged.
+    ///     workload without the flag still gets the secrets its chart reads, so it is judged too.
     /// </summary>
     [Test]
     [Arguments(true)]
@@ -409,10 +420,10 @@ internal class TenantValueKeysTests : WorkloadReconcilerTestsBase
                 .Where(valueOverride => valueOverride.IsSecret)
                 .Select(valueOverride => valueOverride.Path)
                 .ToArray();
-            var isJudged = WorkloadTenantValueKeys.Violations(workload).Count > 0;
+            var isJudged = WorkloadTenantValueKeys.Violations(workload, Options).Count > 0;
             var isAgentHost = workloadType == WorkloadTypeDto.AgentHost;
 
-            await Assert.That(isJudged).IsEqualTo(receivesClusterSecrets && !isAgentHost).Because($"kind {workloadType}");
+            await Assert.That(isJudged).IsEqualTo(!isAgentHost).Because($"kind {workloadType}");
             if (isAgentHost)
             {
                 await Assert.That(secretPaths).IsEmpty();

@@ -142,8 +142,7 @@ public class OperatorOptions
     /// clusters whose ingress/controller endpoint uses a private CA (e.g.
     /// the local kind getting-started quickstart). When set, the operator
     /// injects this same PEM as <c>secrets.rootCa</c> into every deployed
-    /// workload's Helm values — unconditionally, like
-    /// <see cref="BrokerPassword"/> — because a workload that talks TLS to
+    /// workload's Helm values — unconditionally, because a workload that talks TLS to
     /// the Communication Controller needs the same trust anchor the
     /// operator itself was given, regardless of whether it also opts into
     /// <c>ReceivesClusterSecrets</c>. Unlike <see cref="BrokerPassword"/>,
@@ -345,9 +344,9 @@ public class OperatorOptions
     /// injects into a workload's Helm values as secret-flagged value
     /// overrides when the workload's Adapter entity opts in via
     /// <c>ReceivesClusterSecrets</c>. The RabbitMQ broker password is NOT in
-    /// here — it lives on <see cref="BrokerPassword"/> and is always injected
-    /// because every adapter needs the controller command bus regardless of
-    /// whether it also touches data stores. Pair this with secrets in the
+    /// here — it lives on <see cref="BrokerPassword"/> and goes to every chart
+    /// that reads it (<c>WorkloadReconciler.ChartsReadingBrokerPassword</c>),
+    /// whatever the opt-in. Pair this with secrets in the
     /// operator's Kubernetes namespace (typically populated by the deployment
     /// pipeline from Vault).
     /// </summary>

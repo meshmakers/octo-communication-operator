@@ -121,4 +121,18 @@ public interface IDeploymentSiteKubernetesGateway
     /// the object as cluster-scoped.
     /// </summary>
     Task<bool?> IsNamespacedKindAsync(string apiVersion, string kind, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The ServiceAccount the pod template of a live <c>Deployment</c>, <c>StatefulSet</c> or <c>ReplicaSet</c> names,
+    /// in <c>serviceAccountName</c> or the deprecated <c>serviceAccount</c>. <c>null</c> when the object does not exist,
+    /// names none, or is of another kind.
+    /// </summary>
+    Task<string?> GetPodTemplateServiceAccountAsync(string @namespace, string kind, string name,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The ServiceAccount the operator itself is logged in with, as the API server sees it. <c>null</c> when the login is
+    /// no ServiceAccount, such as a developer's kubeconfig.
+    /// </summary>
+    Task<string?> GetOwnServiceAccountAsync(CancellationToken cancellationToken = default);
 }

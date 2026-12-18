@@ -1,0 +1,176 @@
+---
+# Source: octo-mesh-adapter/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: t1-own
+  labels:
+    helm.sh/chart: octo-mesh-adapter-0.5.0
+    app.kubernetes.io/name: octo-mesh-adapter
+    app.kubernetes.io/instance: t1-own
+    app.kubernetes.io/version: "3.1.81.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: octo-mesh-adapter
+    app.kubernetes.io/instance: t1-own
+
+---
+# Source: octo-mesh-adapter/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: t1-own
+  labels:
+    app.kubernetes.io/name: octo-mesh-adapter
+    app.kubernetes.io/instance: t1-own
+    app.kubernetes.io/service: t1-own
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: octo-mesh-adapter
+      app.kubernetes.io/instance: t1-own
+      app.kubernetes.io/service: t1-own
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: octo-mesh-adapter
+        app.kubernetes.io/instance: t1-own
+        app.kubernetes.io/service: t1-own
+    spec:
+      # AB#4917: the adapter SDK's graceful shutdown (drain running pipeline
+      # executions) can take far longer than the k8s default of 30s — give it
+      # a values-driven budget so scale-to-zero drains cleanly.
+      terminationGracePeriodSeconds: 180
+      containers:
+      - name: mesh-adapter
+        image: "meshmakers/octo-mesh-adapter:3.1.81.0"
+        imagePullPolicy: IfNotPresent
+        ports:
+          - name: http
+            containerPort: 80
+            protocol: TCP
+        env:
+        - name: ASPNETCORE_URLS
+          value: "http://+:80"
+        - name: OTEL_SERVICE_NAME
+          value: "t1-own"
+        - name: OTEL_RESOURCE_ATTRIBUTES
+          value: "octo.tenant.id=meshtest"
+        # Our own ActivitySources, declared to the injected .NET auto-instrumentation.
+        # The adapter hosts the same StreamData engine as the platform services, so the
+        # same two sources are emitted here — and the same rule applies: the SDK inside
+        # the process subscribes to them (Meshmakers.Octo.Services.Observability) but
+        # deliberately carries no trace exporter in the cluster, because a second one
+        # would duplicate every HTTP span the injector already sends. Naming them here
+        # is what gets these spans out. Mirrors the identical block in the octo-mesh
+        # chart; keep the two lists in step.
+        - name: OTEL_DOTNET_AUTO_TRACES_ADDITIONAL_SOURCES
+          value: "Meshmakers.Octo.StreamData,Meshmakers.Octo.StreamData.Crate"
+        - name: OCTO_SYSTEM__DATABASEHOST
+          value: "octo-mongodb-0.octo-mongodb-svc.mongodb.svc.cluster.local:27017,octo-mongodb-1.octo-mongodb-svc.mongodb.svc.cluster.local:27017,octo-mongodb-2.octo-mongodb-svc.mongodb.svc.cluster.local:27017"
+        
+        - name: OCTO_SYSTEM__DATABASEUSERPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: k
+              name: t1-own-octo-secrets
+        - name: OCTO_SYSTEM__ADMINUSERPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: k
+              name: t1-own-octo-secrets
+        - name: OCTO_ADAPTER__BROKERHOST
+          value: "rabbitmq.rabbitmq.svc.cluster.local"
+        - name: OCTO_ADAPTER__BROKERUSERNAME
+          value: "octo-mq-user"
+        - name: OCTO_ADAPTER__BROKERPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: k
+              name: t1-own-octo-secrets
+        # Instance-level kill switch for StreamData. Read by
+        # StreamDataInstanceConfiguration (root "StreamData" config section, hence
+        # the fixed env-var name without a service prefix). Defaults to false so
+        # the feature is opt-in per cluster.
+        - name: OCTO_STREAMDATA__ENABLED
+          value: "false"
+        - name: OCTO_ADAPTER__STREAMDATAHOST
+          value: "crate-octo-crate.cratedb.svc.cluster.local"
+        - name: OCTO_ADAPTER__STREAMDATAUSER
+          value: "octo-system"
+        
+        - name: OCTO_ADAPTER__STREAMDATAPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: k
+              name: t1-own-octo-secrets
+        - name: OCTO_ADAPTER__INSTANCEPREFIX
+          value: ""
+        
+        
+        - name: OCTO_ADAPTER__DEDICATEDTENANTID
+          value: "meshtest"
+        - name: OCTO_ADAPTER__ADAPTERRTID
+          value: "49240000000000000000bb01"
+        - name: OCTO_ADAPTER__COMMUNICATIONCONTROLLERSERVICESURI
+          value: "https://x.example.test:5015/"
+        - name: OCTO_ADAPTER__ADAPTERCKTYPEID
+          value: "System.Communication/Adapter"
+        - name: OCTO_ADAPTER__REPORTINGSERVICEURL
+          value: ""
+        
+        
+        
+        - name: OCTO_ADAPTER__MCPSERVERALLOWLIST
+          value: "https://mcp.example.test"
+        
+        - name: OCTO_ADAPTER__SERVICETOKENENFORCEMENT
+          value: "Enforce"
+        
+        - name: OCTO_RUNTIMEREADGUARD__MODE
+          value: "Enforce"
+        - name: OCTO_RUNTIMEREADGUARD__MAXTAKE
+          value: "1000"
+        - name: OCTO_DATAPERMISSIONS__DEFAULTWRITERS__MODE
+          value: "Enforce"
+        - name: OCTO_DATAPERMISSIONS__DEFAULTWRITERS__TYPEROLESMODE
+          value: "Enforce"
+        
+        
+        
+        - name: OCTO_ADAPTER__CLIENTSECRET
+          valueFrom:
+            secretKeyRef:
+              key: k
+              name: t1-own-octo-secrets
+        
+        livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /healthz/live
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+        readinessProbe:
+            failureThreshold: 12
+            httpGet:
+              path: /healthz/ready
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+        resources:
+            limits:
+              memory: 3Gi
+            requests:
+              cpu: 100m
+              memory: 1536Mi

@@ -189,10 +189,17 @@ public class AgentHostSecretReferencesTests
             _ => Reference(c.Form, $"{other}: {OperatorSecret}", $"!!merge m: {{{read}: {Foreign}}}"),
         };
 
+        var refusedForm = c.Variant switch
+        {
+            "inline" => "merge key",
+            "alias" => "an anchor or alias",
+            _ => "a tag"
+        };
+
         var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
 
         await Assert.That(violations.Count).IsEqualTo(1);
-        await Assert.That(violations[0]).Contains("merge key");
+        await Assert.That(violations[0]).Contains(refusedForm);
     }
 
     [Test]
@@ -216,7 +223,7 @@ public class AgentHostSecretReferencesTests
     [MethodDataSource(nameof(FormsOnly))]
     public async Task AbuseCase_QuotedReadKeyBesideAnAllowedOtherKey_IsAViolation(string form)
     {
-        // A lookup by YamlScalarNode equality missed a quoted key and read only the allowed other key.
+        // A lookup that misses the quoted key reads only the allowed other key.
         var (read, other) = KeysOf(form);
         var manifest = Reference(form, $"{other}: {OperatorSecret}", $"\"{read}\": {Foreign}");
 
@@ -230,7 +237,7 @@ public class AgentHostSecretReferencesTests
     public async Task ANameThatIsNoPlainValue_IsAViolation()
     {
         var manifest = Deployment("containers:", "  - name: host", "volumes:", "  - name: v", "    secret:",
-            $"      secretName: {OperatorSecret}", "      name: [a, b]");
+            $"      secretName: {OperatorSecret}", "      name: [\"a\", \"b\"]");
 
         var violations = AgentHostSecretReferences.Violations(Rendered(manifest), Release, OperatorSecret);
 

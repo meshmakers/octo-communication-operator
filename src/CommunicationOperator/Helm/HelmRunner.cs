@@ -62,6 +62,51 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
         logger.LogInformation("Helm repo '{Alias}' registered ({Url})", alias, url);
     }
 
+    public async Task<string> PullAsync(string chart, string version, string destinationDirectory,
+        CancellationToken cancellationToken)
+    {
+        var downloadDirectory = Path.Combine(destinationDirectory, $"chart-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(downloadDirectory);
+
+        var args = new List<string> { "pull", chart };
+        if (!string.IsNullOrWhiteSpace(version))
+        {
+            args.Add("--version");
+            args.Add(version);
+        }
+
+        args.Add("--destination");
+        args.Add(downloadDirectory);
+
+        var result = await invoker.InvokeAsync(args, cancellationToken);
+        if (result.ExitCode != 0)
+        {
+            throw new HelmException($"pull {chart}", result.ExitCode, result.StdOut, result.StdErr);
+        }
+
+        var archives = Directory.GetFiles(downloadDirectory, "*.tgz");
+        if (archives.Length != 1)
+        {
+            throw new HelmException($"pull {chart}", 0, string.Empty,
+                $"helm left {archives.Length} chart archives (expected one)");
+        }
+
+        logger.LogInformation("Helm chart '{Chart}' downloaded as {Archive}", chart, Path.GetFileName(archives[0]));
+        return archives[0];
+    }
+
+    public async Task<string> ShowCrdsAsync(string chartArchive, CancellationToken cancellationToken)
+    {
+        var result = await invoker.InvokeAsync(["show", "crds", chartArchive], cancellationToken);
+        if (result.ExitCode != 0)
+        {
+            throw new HelmException($"show crds {Path.GetFileName(chartArchive)}", result.ExitCode, string.Empty,
+                result.StdErr);
+        }
+
+        return result.StdOut;
+    }
+
     public async Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
         CancellationToken cancellationToken, bool skipCrds = false)
@@ -70,8 +115,8 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
             forceConflicts: options.Value.Helm.ForceConflicts, description);
         if (skipCrds)
         {
-            // AB#10274: the CRDs of crds/ directories (the chart's and its sub-charts') are installed outside the
-            // manifest the allow-list checked; an enforcing operator never installs them for an unlisted chart.
+            // The files of crds/ directories (the chart's and its sub-charts') are installed outside the manifest the
+            // checks judged; the operator never installs them for an unlisted chart.
             args.Add("--skip-crds");
         }
 

@@ -47,7 +47,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         installStarted = started;
         Helm.UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(async call =>
             {
                 started.TrySetResult();
@@ -85,7 +85,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         var fail = new TaskCompletionSource();
         Helm.UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(async _ =>
             {
                 started.TrySetResult();
@@ -124,7 +124,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         await Assert.That(InstallCalls).IsEqualTo(2);
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "1.2.4", Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -137,7 +137,11 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var other = Reconciler.DeployAsync(Dto(workloadRtId: "65d5c447b420da3fb12381b2"), CancellationToken.None);
-        await Task.Delay(100);
+        for (var attempt = 0; InstallCalls < 2 && attempt < 50; attempt++)
+        {
+            await Task.Delay(100);
+        }
+
         await Assert.That(InstallCalls).IsEqualTo(2);
 
         release.SetResult();
@@ -153,7 +157,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            StampOf(dto), Arg.Any<CancellationToken>());
+            StampOf(dto), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -307,7 +311,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         // The flight must be released on failure, or the workload could never be deployed again.
         Helm.UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(_ => Task.FromException(new HelmException("upgrade --install rel", 1, "", "boom")),
                 _ => Task.CompletedTask);
 
