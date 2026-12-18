@@ -31,7 +31,8 @@ internal class WorkloadLiveServiceAccountsTests
 
         await Assert.That(violations.Count).IsEqualTo(1);
         await Assert.That(violations[0]).Contains($"{kind}/app");
-        await Assert.That(violations[0]).Contains("'former-account'");
+        await Assert.That(violations[0]).DoesNotContain("former-account");
+        await Assert.That(violations[0]).Contains("runs under a ServiceAccount outside the release");
         await Assert.That(violations[0]).Contains("serviceAccountName: default");
     }
 

@@ -38,8 +38,8 @@ public static class WorkloadLiveServiceAccounts
             var liveAccount = await readLiveAccountAsync(releaseNamespace, kind, name, cancellationToken);
             if (!WorkloadServiceAccounts.IsAllowedAccountName(liveAccount, renderedAccounts))
             {
-                violations.Add($"the live {kind}/{name} runs as ServiceAccount '{liveAccount}', which the release " +
-                               "manifest does not render and its pod template does not replace; render an explicit " +
+                violations.Add($"the live {kind}/{name} runs under a ServiceAccount outside the release, which " +
+                               "its pod template does not replace; render an explicit " +
                                "serviceAccountName: default or an account of the release");
             }
         }

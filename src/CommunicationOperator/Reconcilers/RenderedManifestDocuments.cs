@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Communication.Operator.Helm;
 using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
@@ -26,6 +27,15 @@ internal static class RenderedManifestDocuments
 
     /// <summary>The document roots, or none and the <see cref="Problem" /> that makes the text unreadable.</summary>
     internal sealed record Result(IReadOnlyList<YamlNode> Roots, string? Problem);
+
+    /// <summary>Why the manifest or a hook that is deployed cannot be read; empty when every one can.</summary>
+    public static IReadOnlyList<string> Problems(HelmRenderedRelease rendered) =>
+        new[] { ("the rendered manifest", rendered.Manifest) }
+            .Concat(rendered.DeployedHooks.Select(hook => ($"hook {hook.Path}", hook.Manifest)))
+            .Select(output => (output.Item1, Read(output.Item2).Problem))
+            .Where(output => output.Problem is not null)
+            .Select(output => $"{output.Item1} {output.Problem}")
+            .ToList();
 
     public static Result Read(string? manifest)
     {
@@ -157,3 +167,6 @@ internal static class RenderedManifestDocuments
         return new Part(string.Concat(partLines), firstLineIndex + 1);
     }
 }
+
+/// <summary>The rendered output of a chart cannot be read the way Kubernetes reads it.</summary>
+public sealed class RenderedOutputUnreadableException(string message) : Exception(message);

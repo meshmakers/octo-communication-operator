@@ -598,7 +598,8 @@ The rule came with no transition period: such a workload keeps its running revis
   `octo-mesh-communication-operator`). With an older chart the rights of the operator are bound to `default`, the one
   account this check accepts without the release rendering it. The operator asks the API server at startup who it is
   (`SelfSubjectReview`, at most 10 seconds) and logs one Warning when the answer is `default`, no ServiceAccount (a
-  developer's kubeconfig) or missing (`OperatorServiceAccountStartupCheck`). It starts all the same.
+  developer's kubeconfig) or missing (`OperatorServiceAccountStartupCheck`). It starts all the same, but the question
+  can delay the start by up to 10 seconds.
 - An unchanged workload that is already deployed, and one that is only scaled, is not judged again until its next deploy.
   Redeploy every workload once after the rollout.
 - Before the rollout, list the running workloads and their accounts. One that names an account from outside its release
@@ -606,6 +607,10 @@ The rule came with no transition period: such a workload keeps its running revis
   `kubectl get deployments,statefulsets -n <namespace> -o custom-columns=KIND:.kind,NAME:.metadata.name,ACCOUNT:.spec.template.spec.serviceAccountName`
 - A chart that is not on `ClusterScopedCharts` no longer gets its `crds/` files in `Audit` either, see
   [Files under crds/](#files-under-crds).
+- Render the charts of all deployed workloads, third-party charts included, with their values (`helm template`) and
+  check the output against the [readable subset](#reading-rendered-output-like-kubernetes). Output outside it, such as a
+  mapping in the short form `{key: value}`, refuses the next deploy of that workload in every allow-list mode, `Audit`
+  included.
 
 **Not covered.** The check judges what the dry run rendered, and the install renders the chart again. A chart whose
 output differs between the two, because a `lookup` result changes in between or because it uses `rand*`, `now` or
@@ -692,8 +697,10 @@ mapping. Refused anywhere in the text are control characters, a byte order mark 
 
 The type of a plain value is not compared: a number stays its text here (`0644`, `1e3`). No check reads a number.
 
-**When a chart is refused.** The message names the document, the line in the manifest or hook and the form, never a
-value: `the rendered manifest cannot be read as YAML: document 3, line 41: a flow mapping with entries`. `helm template`
+**When a chart is refused.** The refusal comes before the checks that judge the content
+(`RenderedOutputUnreadableException`, `Rendered output refused the deploy of ...`; in `Enforce` the allow-list rule
+`WorkloadAllowList:RenderedManifest` refuses it first). It names the chart, the document, the line in the manifest or
+hook and the form, never a value: `the rendered manifest cannot be read as YAML: document 3, line 41: a flow mapping with entries`. `helm template`
 with the same values shows the line. Then, in the chart:
 
 - write a mapping in block style instead of `{a: b}`, and a list in block style or with every item quoted;

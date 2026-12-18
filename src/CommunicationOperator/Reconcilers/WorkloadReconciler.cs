@@ -534,6 +534,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
 
+                RefuseUnreadableOutput(rendered, workload, release);
+
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).
                 if (workload.WorkloadType == WorkloadTypeDto.AgentHost)
@@ -877,6 +879,29 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadChartCrdsException(
             $"Workload chart crds/ refused the deploy of '{workload.WorkloadName}': {violationText}. The crds/ files of " +
             $"chart '{workload.ChartName}' and of its sub-charts may hold only CustomResourceDefinitions.");
+    }
+
+    /// <summary>
+    /// Every check after this point judges what it can read; output it cannot read strictly is refused here, in every
+    /// mode, so that the refusal names the cause and not the first check that stumbles over it.
+    /// </summary>
+    private void RefuseUnreadableOutput(HelmRenderedRelease? rendered, WorkloadDeployedDto workload, string release)
+    {
+        var problems = rendered is null ? [] : RenderedManifestDocuments.Problems(rendered);
+        if (problems.Count == 0)
+        {
+            return;
+        }
+
+        var problemText = OperatorSecretName.Redact(string.Join("; ", problems.Take(10)));
+        _logger.LogError(
+            "Rendered output: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') cannot be read strictly - {Problems}",
+            workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+            problemText);
+        throw new RenderedOutputUnreadableException(
+            $"Rendered output refused the deploy of '{workload.WorkloadName}': the output of chart " +
+            $"'{workload.ChartName}' cannot be read strictly - {problemText}. The operator reads rendered output only " +
+            "in the forms Kubernetes reads the same way, in every allow-list mode; write mappings and lists in block style.");
     }
 
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
@@ -1817,7 +1842,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         {
             _logger.LogWarning(
                 "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant ({ExceptionType}): {Reason}",
-                release, e.GetType().Name, OperatorSecretName.Redact(e.ToString()));
+                release, e.GetType().FullName, OperatorSecretName.Redact(e.ToString()));
         }
     }
 
