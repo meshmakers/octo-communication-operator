@@ -42,6 +42,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
                 "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
                 "          env:\n" +
                 $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                McpServerAllowListEnvironmentEntry() +
                 (mode is null
                     ? string.Empty
                     : $"            - name: {WorkloadWriteModeBound.ReadGuardEnvironmentVariable}\n              value: \"{mode}\"\n"),
