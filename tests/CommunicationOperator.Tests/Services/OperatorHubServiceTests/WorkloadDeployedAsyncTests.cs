@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.Sdk.ServiceClient.CommunicationControllerServices;
@@ -133,7 +134,9 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
 
         var loggedText = string.Join("\n", ServiceLogger.TextsWithExceptions.Select(entry => entry.Text));
         await Assert.That(loggedText).Contains("acme-***-octo-secrets");
-        await Assert.That(loggedText).Contains($"({nameof(InvalidOperationException)})");
+        var scaleFailure = ServiceLogger.PropertyEntries.Single(entry => entry.Level == LogLevel.Error).Properties;
+        await Assert.That(scaleFailure["ExceptionType"]).IsEqualTo(typeof(InvalidOperationException).FullName);
+        await Assert.That(loggedText).Contains("\n   at ");
         await Assert.That(loggedText).DoesNotContain(randomPart);
     }
 

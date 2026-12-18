@@ -114,7 +114,10 @@ internal partial class OperatorSecretNameLogTests : WorkloadReconcilerTestsBase
         await Deploy(WorkloadTypeDto.AdapterPool);
 
         await AssertOnlyRedactedIn(LoggedAt(LogLevel.Warning));
-        await Assert.That(LoggedAt(LogLevel.Warning)).Contains($"({nameof(HttpOperationException)})");
+        var ownerReferenceWarning = _logger.PropertyEntries.Single(entry =>
+            entry.Level == LogLevel.Warning && entry.Properties.ContainsKey("ExceptionType")).Properties;
+        await Assert.That(ownerReferenceWarning["ExceptionType"]).IsEqualTo(typeof(HttpOperationException).FullName);
+        await Assert.That(LoggedAt(LogLevel.Warning)).Contains("\n   at ");
     }
 
     private Task Deploy(WorkloadTypeDto workloadType = WorkloadTypeDto.Adapter) =>

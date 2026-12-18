@@ -896,7 +896,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             // the hub connection.
             _logger.LogError(
                 "Failed to scale workload '{WorkloadName}' for tenant '{TenantId}' to {Replicas} replica(s) ({ExceptionType}): {Reason}",
-                workload.WorkloadName, workload.TenantId, workload.Replicas, ex.GetType().Name,
+                workload.WorkloadName, workload.TenantId, workload.Replicas, ex.GetType().FullName,
                 OperatorSecretName.Redact(ex.ToString()));
             success = false;
             statusMessage = ex.Message;

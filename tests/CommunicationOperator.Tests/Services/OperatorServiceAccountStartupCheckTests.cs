@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Operator.Services;
 using Meshmakers.Octo.Communication.Operator.Tests.Common;
@@ -59,6 +60,31 @@ internal class OperatorServiceAccountStartupCheckTests
 
         await Assert.That(entries.Count).IsEqualTo(1);
         await Assert.That(entries[0].Level).IsEqualTo(LogLevel.Warning);
+    }
+
+    [Test]
+    public async Task AnAnswerThatNeverComes_EndsAtTheLimitWithAWarning()
+    {
+        _gateway.GetOwnServiceAccountAsync(Arg.Any<CancellationToken>())
+            .Returns(call => WaitUntilCancelled(call.Arg<CancellationToken>()));
+        var check = new OperatorServiceAccountStartupCheck(_gateway, _logger, TimeSpan.FromMilliseconds(200));
+
+        var duration = Stopwatch.StartNew();
+        await check.StartAsync(CancellationToken.None);
+        duration.Stop();
+
+        await Assert.That(duration.Elapsed).IsLessThan(TimeSpan.FromSeconds(5));
+        await Assert.That(_logger.Entries.Single().Level).IsEqualTo(LogLevel.Warning);
+    }
+
+    [Test]
+    public async Task TheDefaultLimit_IsTenSeconds() =>
+        await Assert.That(OperatorServiceAccountStartupCheck.DefaultAnswerTimeLimit).IsEqualTo(TimeSpan.FromSeconds(10));
+
+    private static async Task<string?> WaitUntilCancelled(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        return null;
     }
 
     [Test]
