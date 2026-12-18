@@ -21,24 +21,7 @@ public interface IDeploymentSiteKubernetesGateway
 
     Task CreateSecretAsync(string @namespace, V1Secret secret, CancellationToken cancellationToken = default);
 
-    /// <summary>The Secret, or <c>null</c> when it does not exist.</summary>
-    Task<V1Secret?> ReadSecretAsync(string @namespace, string name, CancellationToken cancellationToken = default);
-
     Task DeleteSecretAsync(string @namespace, string name, CancellationToken cancellationToken = default);
-
-    /// <summary>Metadata, never the data, of every Secret that carries <paramref name="labelSelector"/>.</summary>
-    Task<IReadOnlyList<V1ObjectMeta>> ListSecretMetadataAsync(string @namespace, string labelSelector,
-        CancellationToken cancellationToken = default);
-
-    Task SetSecretLabelAsync(string @namespace, string name, string label, string value,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// The names of <paramref name="secretNames"/> that a pod or the pod template of a Deployment in the namespace
-    /// names anywhere. A pod that is already being deleted does not count.
-    /// </summary>
-    Task<IReadOnlySet<string>> GetSecretNamesInUseAsync(string @namespace, IReadOnlyCollection<string> secretNames,
-        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Returns the creation timestamp of the secret, or <c>null</c> when it does not exist.

@@ -75,47 +75,6 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
         await ((IHostedService)Service).StopAsync(CancellationToken.None);
     }
 
-    [Test]
-    public async Task ReportsToTheController_NeverCarryTheRandomPartOfASecretName()
-    {
-        const string randomPart = "cs0123456789abcdef0123456789abcdef";
-        const string text = $"secret \"acme-66004fda527ac79a03ecedd7-{randomPart}-octo-secrets\" not found";
-        OperatorOptions.AutoManageDeploymentSites = true;
-        OperatorOptions.CommunicationControllerUri = "https://controller";
-        var setup = await StartConnectedAsync();
-        setup.Client.IsAlive.Returns(true);
-        WorkloadReconciler.DeployAsync(Arg.Any<WorkloadDeployedDto>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException(text));
-        WorkloadReconciler.ScaleAsync(Arg.Any<ScaleWorkloadDto>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException(text));
-
-        await Service.WorkloadDeployedAsync(Dto());
-        await Service.ScaleWorkloadAsync(new ScaleWorkloadDto
-        {
-            TenantId = TenantId,
-            WorkloadName = "meshtest-adapter",
-            WorkloadRtId = "66004fda527ac79a03ecedd7",
-        });
-        await Service.WhenWorkloadCommandsIdleAsync();
-        await Service.ReportWorkloadDeploymentProgressAsync(new WorkloadDeploymentProgressDto
-        {
-            TenantId = TenantId,
-            WorkloadName = "meshtest-adapter",
-            WorkloadRtId = "66004fda527ac79a03ecedd7",
-            Message = text,
-        });
-
-        await setup.Client.Received(1).ReportWorkloadDeploymentStatusAsync(Arg.Is<WorkloadDeploymentStatusDto>(report =>
-            report.StatusMessage!.Contains("not found") && !report.StatusMessage.Contains(randomPart)));
-        await setup.Client.Received(1).ReportWorkloadScaleStatusAsync(Arg.Is<WorkloadScaleStatusDto>(report =>
-            report.StatusMessage!.Contains("not found") && !report.StatusMessage.Contains(randomPart)));
-        await setup.Client.Received(1).ReportWorkloadDeploymentProgressAsync(
-            Arg.Is<WorkloadDeploymentProgressDto>(report =>
-                report.Message.Contains("not found") && !report.Message.Contains(randomPart)));
-
-        await ((IHostedService)Service).StopAsync(CancellationToken.None);
-    }
-
     // ---- AB#10273: the report carries the chart version helm actually installed ----------------------------------------
 
     [Test]

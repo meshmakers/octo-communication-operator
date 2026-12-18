@@ -224,10 +224,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
 
         try
         {
-            await client.ReportWorkloadDeploymentProgressAsync(progress with
-            {
-                Message = OperatorSecretName.Redact(progress.Message),
-            });
+            await client.ReportWorkloadDeploymentProgressAsync(progress);
         }
         catch (HubException ex)
         {
@@ -860,7 +857,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
             WorkloadName = workload.WorkloadName,
             WorkloadRtId = workload.WorkloadRtId,
             Success = success,
-            StatusMessage = OperatorSecretName.RedactOptional(statusMessage),
+            StatusMessage = statusMessage,
             InstalledChartVersion = success ? installedChartVersion : null,
         });
     }
@@ -930,7 +927,7 @@ public class OperatorHubService : BackgroundService, IOperatorHubCallbacks, IOpe
                 WorkloadName = workload.WorkloadName,
                 Replicas = workload.Replicas,
                 Success = success,
-                StatusMessage = OperatorSecretName.RedactOptional(statusMessage),
+                StatusMessage = statusMessage,
             });
         }
         catch (HubException ex)
