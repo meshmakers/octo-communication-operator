@@ -185,7 +185,7 @@ no persistent helm-release-to-workload-rtId mapping that survives a pod
 restart, so each deployment site report ships with an empty `WorkloadRtIds[]`. The
 controller-side restore handles empty lists cleanly. Future work: track
 workload rtIds via a label on the helm release secret (helm 3.13+
-`--labels`) or on the operator-owned Secret of the release so
+`--labels`) or on the operator-owned `{release}-octo-secrets` Secret so
 the operator can read them back at startup. See
 `docs/DEPLOYMENT-MANAGEMENT-CONCEPT.md` for the contract details.
 

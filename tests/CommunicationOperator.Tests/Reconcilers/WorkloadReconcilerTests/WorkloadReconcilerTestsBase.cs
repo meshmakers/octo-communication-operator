@@ -30,20 +30,6 @@ internal abstract class WorkloadReconcilerTestsBase
     protected readonly WorkloadAllowListOptions AllowList = new();
     protected readonly WorkloadReconciler Reconciler;
 
-    protected static k8s.Models.V1Secret OperatorSecret(string workloadRtId = WorkloadRtId,
-        string managedBy = "communication-operator", string tenantLabel = TenantId) => new()
-    {
-        Metadata = new k8s.Models.V1ObjectMeta
-        {
-            Labels = new Dictionary<string, string>
-            {
-                ["octo-mesh.meshmakers.io/tenant"] = tenantLabel,
-                ["octo-mesh.meshmakers.io/workload-rt-id"] = workloadRtId,
-                ["octo-mesh.meshmakers.io/managed-by"] = managedBy,
-            },
-        },
-    };
-
     /// <summary>
     ///     The env entry of the MCP server allow-list as the adapter chart renders it from the operator's --set; a mesh
     ///     adapter release without it is refused (<see cref="WorkloadMcpServerAllowListProof" />).
@@ -66,8 +52,6 @@ internal abstract class WorkloadReconcilerTestsBase
                 "          env:\n" + McpServerAllowListEnvironmentEntry(),
                 []));
         Gateway = Substitute.For<IDeploymentSiteKubernetesGateway>();
-        Gateway.ListSecretMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Array.Empty<k8s.Models.V1ObjectMeta>());
         Diagnostics = Substitute.For<IWorkloadDiagnosticsCollector>();
         // Default: collector returns nothing, so a HelmException from the
         // real install propagates verbatim without enrichment. Individual
