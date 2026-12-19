@@ -63,6 +63,28 @@ public class WorkloadAllowListOptions
     /// CustomResourceDefinition, Namespace, webhook configurations, …). Empty by default: no workload chart may.
     /// </summary>
     public List<WorkloadAllowListChartOptions> ClusterScopedCharts { get; set; } = [];
+
+    /// <summary>
+    /// The image repositories a workload that receives cluster secrets may name in its own values (AB#10774), per
+    /// tenant: with an entry, <c>image.repository</c> may be exactly that repository and <c>image.tag</c> a plain tag,
+    /// for workloads of that tenant only. The registry (<c>image.privateRegistry</c>) stays the cluster context's.
+    /// Empty by default: every tenant image value is refused. Environment variables
+    /// <c>OCTO_WORKLOADALLOWLIST__CLUSTERSECRETTENANTIMAGES__0__TENANTID</c> and <c>…__0__REPOSITORY</c>.
+    /// </summary>
+    public List<WorkloadAllowListTenantImageOptions> ClusterSecretTenantImages { get; set; } = [];
+}
+
+/// <summary>One image repository one tenant may name for its workloads that receive cluster secrets.</summary>
+public class WorkloadAllowListTenantImageOptions
+{
+    /// <summary>
+    /// Tenant id, compared without case against the tenant the controller deploys the workload for (never a value of
+    /// the workload).
+    /// </summary>
+    public string TenantId { get; set; } = string.Empty;
+
+    /// <summary>Image repository without registry and tag, e.g. <c>meshmakers/fda-seen-adapter</c>; compared exactly.</summary>
+    public string Repository { get; set; } = string.Empty;
 }
 
 /// <summary>One Helm chart of one repository.</summary>

@@ -344,7 +344,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
             // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
             // before its secrets are appended.
-            RefuseDeniedTenantValueKeys(WorkloadTenantValueKeys.Violations(workload), workload, release);
+            RefuseDeniedTenantValueKeys(
+                WorkloadTenantValueKeys.Violations(workload, allowList.ClusterSecretTenantImages), workload, release);
 
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
@@ -762,7 +763,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             $"Workload value keys refused the deploy of '{workload.WorkloadName}': {violationText}. A workload that " +
             "receives cluster secrets may set only " +
             string.Join(", ", WorkloadTenantValueKeys.AllowedKeys) +
-            " in its own values.");
+            " in its own values, and image.repository and image.tag only where the cluster lists the repository for " +
+            "its tenant (WorkloadAllowList:ClusterSecretTenantImages).");
     }
 
     private void RefuseForeignSecretReferences(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

@@ -163,6 +163,45 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
         await Assert.That(_secrets.Names).DoesNotContain(earlierName);
     }
 
+    /// <summary>
+    ///     test-2 after the revert (AB#10774, 2026-12-19): the release runs on the plain Secret the reverted operator
+    ///     wrote (its labels include the deployment site), and the random Secret of 2026-12-18 is orphaned. The first
+    ///     deploy of the restored operator removes both, and nothing of another release.
+    /// </summary>
+    [Test]
+    public async Task FirstDeployAfterTheRevert_RemovesThePlainAndTheOrphanedRandomSecretOfThisReleaseOnly()
+    {
+        var revertedOperatorLabels = OperatorLabels;
+        revertedOperatorLabels["octo-mesh.meshmakers.io/deployment-site-rt-id"] = DeploymentSiteRtId;
+        var orphanedName = OperatorSecretName.NewRandom(Release);
+        var otherRelease = WorkloadReconciler.ReleaseName("other_tenant", WorkloadRtId);
+        var otherTenantLabels = OperatorLabels;
+        otherTenantLabels["octo-mesh.meshmakers.io/tenant"] = "other_tenant";
+        var otherReleaseRandomName = OperatorSecretName.NewRandom(otherRelease);
+        var otherReleaseFixedName = WorkloadReconciler.SecretName(otherRelease);
+        _secrets.Put(FixedName, MongoKey, "written by the reverted operator", revertedOperatorLabels);
+        _secrets.Put(orphanedName, MongoKey, "orphaned since the revert", OperatorLabels);
+        _secrets.Put(otherReleaseRandomName, MongoKey, "of another release", otherTenantLabels);
+        _secrets.Put(otherReleaseFixedName, MongoKey, "of another release", otherTenantLabels);
+
+        await Deploy(Adapter());
+
+        var newName = SingleNewName(otherReleaseRandomName, otherReleaseFixedName);
+        await Assert.That(OperatorSecretName.IsRandomOf(Release, newName)).IsTrue();
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { newName, otherReleaseRandomName, otherReleaseFixedName });
+    }
+
+    [Test]
+    public async Task DeployWithoutTheFlag_RemovesAnOrphanedRandomSecretOfThisRelease()
+    {
+        var orphanedName = OperatorSecretName.NewRandom(Release);
+        _secrets.Put(orphanedName, MongoKey, "orphaned since the revert", OperatorLabels);
+
+        await Deploy(Adapter(receivesClusterSecrets: false));
+
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
+    }
+
     [Test]
     public async Task SuccessfulDeploy_KeepsSecretsThatAreNotOfThisReleaseOrNotTheOperators()
     {

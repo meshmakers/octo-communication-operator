@@ -358,7 +358,9 @@ form that key takes:
 
 - **Scalar keys, nothing below them:** `replicaCount` and `terminationGracePeriodSeconds` take a plain number (digits
   only); `logLevel`, `logLevelRoot`, `runtimeReadGuard.mode`, `dataPermissions.defaultWriteMode` and
-  `dataPermissions.typeRolesMode` a plain word; `serviceAccountClientId` a client id; `secrets.serviceAccountClientSecret`
+  `dataPermissions.typeRolesMode` a plain word; `serviceAccountClientId` a client id; `llmGatewayUrl` an absolute
+  `http`/`https` URL of host, optional port and path only (no user info, no `@`, no query, no fragment, no blank or
+  quote, at most 256 characters); `secrets.serviceAccountClientSecret`
   a single line (a secret-flagged ValueOverride is not read; on any other key a secret-flagged ValueOverride is
   refused). Charts render some of them unquoted at pod-spec level
   (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
@@ -373,9 +375,29 @@ the two apart. Residual: whoever may write the adapter's values can pin which cl
 authenticates as - no code execution and no cluster credential; it is bounded by the service-account role ceiling
 (AB#11194). Every other `secrets.*` key stays refused.
 
-Everything else (image, probes, volumes, annotations, `secrets`, `clusterDependencies`, service URIs,
-`networkPolicy`, `llmGatewayUrl`, which is a token destination) comes from the chart and the operator's cluster context
-alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key (never a
+`llmGatewayUrl` (AB#10774, the false refusal of ai-sandbox in adapter CD 177805) cannot run code or reach a Secret:
+the mesh adapter chart renders it as one quoted environment variable (`OCTO_ADAPTER__LLMGATEWAYURL`) and fails on a
+value that is no http(s) URL; the adapter only sends HTTP requests there, with the pipeline service account's own
+token of the same tenant and the single scope `ai.llm.invoke` - no cluster credential, no key ring, no API key.
+Residual: whoever may write the adapter's values can send that token of their own tenant to a host of their choice,
+where it allows nothing beyond the tenant's own metered LLM gateway calls.
+
+**Image of a listed tenant** (AB#10774, fda-seen). `image.repository` and `image.tag` are refused unless the cluster
+lists that repository for the workload's tenant in `WorkloadAllowList:ClusterSecretTenantImages` (entries
+`{TenantId, Repository}`, platform configuration in `octo-mesh-deployment`, chart value
+`services.communication.workloadAllowList.clusterSecretTenantImages`). The tenant is the one the controller deploys
+the workload for (`WorkloadDeployedDto.TenantId`), compared without case, never a value of the workload. With an entry,
+every `image.repository` of the workload (in `ValuesYaml` and in ValueOverrides) must be exactly a listed repository,
+and `image.tag` is allowed only next to it and only as a plain tag (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`: no digest,
+no `/`, `:` or `@`). The registry (`image.privateRegistry`), `pullPolicy`, commands, probes and volumes stay refused, so
+the image is always `<cluster registry>/<listed repository>:<plain tag>`. An empty list keeps every image key refused.
+The start validates the entries: a repository has at least two lower-case path components and a first one without a
+dot or port, so it can never name a registry host. Residual: whoever can push to the listed repository of the cluster
+registry (today only the CI of that repository) decides the code that runs with the cluster credentials. Tests:
+`TenantValueKeysExceptionsTests`, `WorkloadAllowListOptionsBindingTests`.
+
+Everything else (the other image keys, probes, volumes, annotations, `secrets`, `clusterDependencies`, service URIs,
+`networkPolicy`) comes from the chart and the operator's cluster context alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key (never a
 value) and becomes the workload's deploy status. A `ValuesYaml` that is no YAML (duplicate keys included), no mapping,
 deeper than 32 levels or larger than 10,000 nodes after its aliases are followed is refused too; the limit is checked
 on the parser events before the tree is built, and again before anything walks the aliases, so neither deep nesting nor
@@ -451,6 +473,15 @@ set by the operator's role bindings in `octo-helm-core`, not here.
 
 Tests: `WorkloadReconcilerTests/ClusterSecretNameTests.cs`, `OperatorSecretNameTests.cs`,
 `OperatorHubServiceTests/WorkloadDeployedAsyncTests` (`ReportsToTheController_NeverCarryTheRandomPartOfASecretName`).
+
+**Leftovers of the revert (test-2, 2026-12-19).** Between the revert and the restore the releases ran on the plain
+`{release}-octo-secrets` again, and the random Secret of the earlier deploy stayed orphaned (labels of the operator, no
+owner reference). The first deploy of the restored operator removes both for the release it deploys, also when the
+workload deploys without the flag, and nothing of another release: the candidates are the operator Secrets of the same
+workload rtId, kept only when their tenant label matches and the name is exactly the fixed or a random name of this
+release. Tests: `FirstDeployAfterTheRevert_RemovesThePlainAndTheOrphanedRandomSecretOfThisReleaseOnly`,
+`DeployWithoutTheFlag_RemovesAnOrphanedRandomSecretOfThisRelease`, `SecretsOfAnotherTenantWithTheSameReleaseName_*`,
+`SuccessfulDeploy_KeepsSecretsThatAreNotOfThisReleaseOrNotTheOperators`.
 
 **Rollout.** This rule and the check of the rendered Secret references ship in one operator release: the random name
 alone does not stop a release from naming another release's fixed Secret. Deploy every workload with

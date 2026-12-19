@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Communication.Operator.Options;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
@@ -9,9 +10,12 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// <summary>
 ///     The value keys a workload that receives cluster secrets may set itself, through its <c>ValuesYaml</c> or a
 ///     ValueOverride, and the values they may carry. Such a pod holds installation-wide credentials, so its own values
-///     may only size and place it and raise its modes, plus the pipeline service account the controller appends; image,
-///     probes, volumes, annotations, other secrets, cluster dependencies and service URIs come from the chart and the
-///     operator's cluster context alone. Charts render some of these values unquoted, so a scalar key takes only a
+///     may only size and place it and raise its modes, plus the pipeline service account the controller appends and the
+///     LLM gateway URL (an absolute http(s) URL, rendered as one quoted environment variable); probes, volumes,
+///     annotations, other secrets, cluster dependencies, service URIs and the image registry come from the chart and the
+///     operator's cluster context alone. <c>image.repository</c> and <c>image.tag</c> are refused too, unless the
+///     cluster lists that exact repository for the workload's tenant (<see cref="WorkloadAllowListOptions.ClusterSecretTenantImages" />);
+///     then the repository must be listed and the tag a plain tag. Charts render some of these values unquoted, so a scalar key takes only a
 ///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
 ///     secret, repository or helm run. Workloads without cluster secrets are not judged, nor
 ///     is an agent host, which gets none whatever its flag says.
@@ -22,6 +26,11 @@ public static class WorkloadTenantValueKeys
     private const int MaximumNodes = 10_000;
     private const int MaximumValueLength = 256;
     private const string ServiceAccountClientSecretKey = "secrets.serviceAccountClientSecret";
+    private const string ImageRepositoryKey = "image.repository";
+    private const string ImageTagKey = "image.tag";
+
+    /// <summary>The image keys a tenant may set only with a cluster entry for it.</summary>
+    private static readonly HashSet<string> TenantImageKeys = new(StringComparer.Ordinal) { ImageRepositoryKey, ImageTagKey };
 
     private static readonly HashSet<string> PlainTags = new(StringComparer.Ordinal)
     {
@@ -31,6 +40,17 @@ public static class WorkloadTenantValueKeys
     private static readonly Regex PlainNumber = new(@"^[0-9]{1,9}\z", RegexOptions.CultureInvariant);
     private static readonly Regex PlainWord = new(@"^[A-Za-z][A-Za-z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
     private static readonly Regex ClientIdentifier = new(@"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\z", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    ///     An absolute http(s) URL of host, optional port and path only: no user info (no '@'), no query, no fragment,
+    ///     no blank, no quote. The adapter only sends HTTP requests there; the chart renders it as one quoted variable.
+    /// </summary>
+    private static readonly Regex HttpUrl = new(
+        @"^https?://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%/-]*)?\z",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>A plain image tag (the OCI tag grammar): no digest, no '/', ':' or '@', at most 128 characters.</summary>
+    private static readonly Regex ImageTag = new(@"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant);
 
     /// <summary>Keys that take one scalar and nothing below them, with the form of that scalar.</summary>
     private static readonly IReadOnlyDictionary<string, Regex?> ScalarKeys = new Dictionary<string, Regex?>(StringComparer.Ordinal)
@@ -43,6 +63,7 @@ public static class WorkloadTenantValueKeys
         ["dataPermissions.defaultWriteMode"] = PlainWord,
         ["dataPermissions.typeRolesMode"] = PlainWord,
         ["serviceAccountClientId"] = ClientIdentifier,
+        ["llmGatewayUrl"] = HttpUrl,
         [ServiceAccountClientSecretKey] = null
     };
 
@@ -52,17 +73,38 @@ public static class WorkloadTenantValueKeys
     /// <summary>Every key a workload may set: <see cref="AllowedMapKeys" /> and the scalar keys.</summary>
     public static IReadOnlyList<string> AllowedKeys => [.. AllowedMapKeys, .. ScalarKeys.Keys];
 
-    /// <summary>Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.</summary>
-    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload)
+    /// <summary>Every refused key or value of <paramref name="workload" />, without any tenant image entry.</summary>
+    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload) => Violations(workload, []);
+
+    /// <summary>
+    ///     Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.
+    ///     <paramref name="tenantImages" /> are the cluster's entries; only those of the workload's own tenant (as the
+    ///     controller deploys it) count.
+    /// </summary>
+    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload,
+        IReadOnlyList<WorkloadAllowListTenantImageOptions> tenantImages)
     {
         if (!WorkloadReconciler.GetsClusterSecrets(workload))
         {
             return [];
         }
 
+        var listedRepositories = tenantImages
+            .Where(entry => !string.IsNullOrEmpty(entry.TenantId) &&
+                            string.Equals(entry.TenantId, workload.TenantId, StringComparison.OrdinalIgnoreCase))
+            .Select(entry => entry.Repository)
+            .Where(repository => !string.IsNullOrEmpty(repository))
+            .ToHashSet(StringComparer.Ordinal);
+        var imageLeaves = new List<(string Source, string KeyPath, YamlNode? ValueNode)>();
         var violations = new List<string>();
         foreach (var (keyPath, valueNode) in ValuesYamlLeaves(workload.ValuesYaml, violations))
         {
+            if (TenantImageKeys.Contains(keyPath))
+            {
+                imageLeaves.Add(("ValuesYaml", keyPath, valueNode));
+                continue;
+            }
+
             JudgeLeaf(violations, "ValuesYaml", keyPath, valueNode);
         }
 
@@ -87,11 +129,56 @@ public static class WorkloadTenantValueKeys
             }
 
             var valueNode = valueOverride.IsSecret ? null : new YamlScalarNode(valueOverride.Value);
+            if (TenantImageKeys.Contains(keyPath))
+            {
+                imageLeaves.Add(("ValueOverride", keyPath, valueNode));
+                continue;
+            }
+
             JudgeLeaf(violations, "ValueOverride", keyPath, valueNode);
         }
 
+        JudgeImageLeaves(violations, imageLeaves, listedRepositories);
         return violations;
     }
+
+    /// <summary>
+    ///     Without an entry for the tenant every image key is refused. With one, every <c>image.repository</c> must be a
+    ///     listed repository, and <c>image.tag</c> a plain tag next to such a repository: a tag alone would pick any
+    ///     version of the chart's own image.
+    /// </summary>
+    private static void JudgeImageLeaves(List<string> violations,
+        List<(string Source, string KeyPath, YamlNode? ValueNode)> imageLeaves, HashSet<string> listedRepositories)
+    {
+        var repositoryLeaves = imageLeaves.Where(leaf => leaf.KeyPath == ImageRepositoryKey).ToList();
+        var hasOnlyListedRepositories = repositoryLeaves.Count > 0 && repositoryLeaves.All(leaf =>
+            ScalarValue(leaf.ValueNode) is { } repository && listedRepositories.Contains(repository));
+        foreach (var (source, keyPath, valueNode) in imageLeaves)
+        {
+            if (listedRepositories.Count == 0)
+            {
+                violations.Add($"{source} key '{keyPath}'");
+            }
+            else if (keyPath == ImageRepositoryKey)
+            {
+                if (!(ScalarValue(valueNode) is { } repository && listedRepositories.Contains(repository)))
+                {
+                    violations.Add($"{source} value of key '{keyPath}' is not an image repository the cluster lists for this tenant");
+                }
+            }
+            else if (!hasOnlyListedRepositories)
+            {
+                violations.Add($"{source} key '{keyPath}' is set without an image.repository the cluster lists for this tenant");
+            }
+            else if (!(ScalarValue(valueNode) is { } tag && ImageTag.IsMatch(tag)))
+            {
+                violations.Add($"{source} value of key '{keyPath}' is not a plain image tag");
+            }
+        }
+    }
+
+    private static string? ScalarValue(YamlNode? valueNode) =>
+        valueNode is YamlScalarNode { Value: { Length: > 0 } value } ? value : null;
 
     private static void JudgeLeaf(List<string> violations, string source, string keyPath, YamlNode? valueNode)
     {
@@ -128,6 +215,11 @@ public static class WorkloadTenantValueKeys
         if (scalarForm == PlainWord)
         {
             return "a plain word";
+        }
+
+        if (scalarForm == HttpUrl)
+        {
+            return "an absolute http(s) URL without user info, query or fragment";
         }
 
         return scalarForm == ClientIdentifier ? "a client id" : "a single line";
@@ -307,7 +399,7 @@ public static class WorkloadTenantValueKeys
             }
 
             var keyPath = parentPath.Length == 0 ? key : $"{parentPath}.{key}";
-            var isScalarKey = ScalarKeys.ContainsKey(keyPath);
+            var isScalarKey = ScalarKeys.ContainsKey(keyPath) || TenantImageKeys.Contains(keyPath);
             if (!isScalarKey && valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
             {
                 CollectLeaves(childMapping, keyPath, leaves, violations);
