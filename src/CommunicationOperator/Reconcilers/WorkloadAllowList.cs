@@ -400,7 +400,8 @@ public static class WorkloadAllowList
 
     /// <summary>
     /// True when <paramref name="node"/> is a tree the Kubernetes YAML decoder reads exactly as YAMLDotNet does (see the
-    /// private overload). Also used by <see cref="AgentHostSecretReferences"/> (AB#11118).
+    /// private overload). Also used by <see cref="AgentHostSecretReferences"/> (AB#11118) and
+    /// <see cref="WorkloadSecretReferences"/>.
     /// </summary>
     internal static bool IsPlainTree(YamlNode node)
     {
