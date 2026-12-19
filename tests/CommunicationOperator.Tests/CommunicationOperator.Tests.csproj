@@ -23,4 +23,8 @@
       <ProjectReference Include="..\..\src\CommunicationOperator\CommunicationOperator.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <EmbeddedResource Include="Reconcilers\RenderedCharts\*.yaml" />
+    </ItemGroup>
+
 </Project>

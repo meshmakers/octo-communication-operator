@@ -1,5 +1,7 @@
 using Meshmakers.Octo.Communication.Operator.Helm;
 using YamlDotNet.RepresentationModel;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestKeys;
+using static Meshmakers.Octo.Communication.Operator.Reconcilers.RenderedManifestTrees;
 
 namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 
@@ -20,7 +22,6 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 /// </summary>
 public static class WorkloadSecretReferences
 {
-    private static readonly string[] YamlNullTexts = ["~", "null", "Null", "NULL"];
     private static readonly string[] ContainerListKeys = ["containers", "initContainers", "ephemeralContainers"];
 
     /// <summary>Each reference to a Secret outside the release, by Secret name; empty when none.</summary>
@@ -35,14 +36,12 @@ public static class WorkloadSecretReferences
         }
 
         var manifestRoots = Documents(rendered.Manifest, "the rendered manifest", violations);
-        var hookRoots = rendered.Hooks.Where(hook => !hook.IsTestOnly)
-            .SelectMany(hook => Documents(hook.Manifest, $"hook {hook.Path}", violations))
-            .ToList();
+        var hookRoots = HookDocuments(rendered, violations);
 
         var allowedSecretNames = new HashSet<string>(StringComparer.Ordinal) { ownOperatorSecretName };
         foreach (var manifestRoot in manifestRoots)
         {
-            CollectRenderedSecretNames(manifestRoot, releaseNamespace, allowedSecretNames);
+            allowedSecretNames.UnionWith(CreatedObjectNames(manifestRoot, "Secret", releaseNamespace));
         }
 
         var operatorSecretSuffix = WorkloadReconciler.SecretName(string.Empty);
@@ -91,60 +90,39 @@ public static class WorkloadSecretReferences
         return violations;
     }
 
-    private static List<YamlNode> Documents(string manifest, string label, List<string> violations)
+    internal static List<YamlNode> HookDocuments(HelmRenderedRelease rendered, List<string> violations) =>
+        rendered.DeployedHooks
+            .SelectMany(hook => Documents(hook.Manifest, $"hook {hook.Path}", violations))
+            .ToList();
+
+    internal static List<YamlNode> Documents(string manifest, string label, List<string> violations)
     {
         var roots = new List<YamlNode>();
-        if (string.IsNullOrWhiteSpace(manifest))
+        var documents = RenderedManifestDocuments.Read(manifest);
+        if (documents.Problem is not null)
         {
-            return roots;
+            violations.Add($"{label} {documents.Problem}");
         }
 
-        var stream = new YamlStream();
-        try
+        foreach (var root in documents.Roots)
         {
-            stream.Load(new StringReader(manifest));
-        }
-        catch (Exception)
-        {
-            violations.Add($"{label} cannot be read as YAML");
-            return roots;
-        }
-
-        foreach (var document in stream.Documents)
-        {
-            if (!WorkloadAllowList.IsPlainTree(document.RootNode))
+            if (!WorkloadAllowList.IsPlainTree(root))
             {
                 violations.Add($"{label} holds a document that is no plain tree (merge key, tag, repeated key or too large)");
                 continue;
             }
 
-            if (HasUntypedListItem(document.RootNode))
+            if (HasUntypedListItem(root))
             {
                 violations.Add($"{label} holds a list item without its own apiVersion and kind");
                 continue;
             }
 
-            roots.Add(document.RootNode);
+            roots.Add(root);
         }
 
         return roots;
     }
-
-    private static bool HasUntypedListItem(YamlNode node)
-    {
-        if (node is not YamlMappingNode objectMapping || Child(objectMapping, "items") is not YamlSequenceNode items)
-        {
-            return false;
-        }
-
-        return items.Children.Any(item => !IsTyped(item) || HasUntypedListItem(item));
-    }
-
-    private static bool IsTyped(YamlNode node) =>
-        node is YamlMappingNode mapping && HasText(mapping, "apiVersion") && HasText(mapping, "kind");
-
-    private static bool HasText(YamlMappingNode mapping, string key) =>
-        Scalar(mapping, key) is { } text && !string.IsNullOrWhiteSpace(text) && !YamlNullTexts.Contains(text);
 
     private static bool IsPodCarrierOutside(YamlMappingNode mapping, string releaseNamespace)
     {
@@ -157,18 +135,24 @@ public static class WorkloadSecretReferences
         return namespaceText != string.Empty && namespaceText != releaseNamespace && PodSpecs(mapping).Any();
     }
 
-    private static void CollectRenderedSecretNames(YamlNode node, string releaseNamespace, HashSet<string> secretNames)
+    /// <summary>Names of the v1 objects of a kind this document really creates in the release namespace.</summary>
+    internal static IEnumerable<string> CreatedObjectNames(YamlNode node, string kind, string releaseNamespace)
     {
-        foreach (var mapping in KubernetesObjects(node).Where(IsNamedSecret).Where(HasNoItemsKey))
+        foreach (var mapping in KubernetesObjects(node).Where(mapping => IsNamed(mapping, kind)).Where(HasNoItemsKey))
         {
             var metadata = (YamlMappingNode)Child(mapping, "metadata")!;
-            var secretNamespace = Scalar(metadata, "namespace");
-            var isInReleaseNamespace = string.IsNullOrEmpty(secretNamespace) || secretNamespace == releaseNamespace;
-            if (Scalar(mapping, "apiVersion") == "v1" && isInReleaseNamespace)
+            if (Scalar(mapping, "apiVersion") == "v1" && IsInNamespace(metadata, releaseNamespace))
             {
-                secretNames.Add(Scalar(metadata, "name")!);
+                yield return Scalar(metadata, "name")!;
             }
         }
+    }
+
+    internal static bool IsInNamespace(YamlMappingNode metadata, string releaseNamespace)
+    {
+        var namespaceNode = Child(metadata, "namespace");
+        var namespaceText = (namespaceNode as YamlScalarNode)?.Value;
+        return namespaceNode is null || namespaceText == string.Empty || namespaceText == releaseNamespace;
     }
 
     private static bool HasNoItemsKey(YamlMappingNode mapping) => Child(mapping, "items") is null;
@@ -176,10 +160,11 @@ public static class WorkloadSecretReferences
     private static IEnumerable<string> RenderedSecretNames(YamlNode node) =>
         SecretObjects(node).Select(mapping => Scalar((YamlMappingNode)Child(mapping, "metadata")!, "name")!);
 
-    private static IEnumerable<YamlMappingNode> SecretObjects(YamlNode node) => Mappings(node).Where(IsNamedSecret);
+    private static IEnumerable<YamlMappingNode> SecretObjects(YamlNode node) =>
+        Mappings(node).Where(mapping => IsNamed(mapping, "Secret"));
 
-    private static bool IsNamedSecret(YamlMappingNode mapping) =>
-        Scalar(mapping, "kind") == "Secret" &&
+    private static bool IsNamed(YamlMappingNode mapping, string kind) =>
+        Scalar(mapping, "kind") == kind &&
         Child(mapping, "metadata") is YamlMappingNode metadata &&
         Scalar(metadata, "name") is { Length: > 0 };
 
@@ -204,36 +189,10 @@ public static class WorkloadSecretReferences
     }
 
     private static IEnumerable<YamlMappingNode> PodSpecs(YamlNode root) =>
-        Mappings(root).Where(mapping =>
-            ContainerListKeys.Any(key => Child(mapping, key) != null) || Child(mapping, "volumes") != null);
+        Mappings(root).Where(IsPodSpec);
 
-    private static IEnumerable<YamlMappingNode> Mappings(YamlNode node)
-    {
-        switch (node)
-        {
-            case YamlMappingNode mapping:
-                yield return mapping;
-                foreach (var (_, value) in mapping.Children)
-                {
-                    foreach (var child in Mappings(value))
-                    {
-                        yield return child;
-                    }
-                }
-
-                break;
-            case YamlSequenceNode sequence:
-                foreach (var item in sequence.Children)
-                {
-                    foreach (var child in Mappings(item))
-                    {
-                        yield return child;
-                    }
-                }
-
-                break;
-        }
-    }
+    internal static bool IsPodSpec(YamlMappingNode mapping) =>
+        ContainerListKeys.Any(key => Child(mapping, key) != null) || Child(mapping, "volumes") != null;
 
     private static IEnumerable<string> ReferencedSecretNames(YamlMappingNode podSpec)
     {
@@ -282,13 +241,6 @@ public static class WorkloadSecretReferences
 
     private static IEnumerable<YamlMappingNode> MappingItems(YamlMappingNode parent, string key) =>
         Child(parent, key) is YamlSequenceNode sequence ? sequence.Children.OfType<YamlMappingNode>() : [];
-
-    private static YamlNode? Child(YamlMappingNode mapping, string key) =>
-        mapping.Children.FirstOrDefault(entry => entry.Key is YamlScalarNode { Value: var keyText } && keyText == key)
-            .Value;
-
-    private static string? Scalar(YamlMappingNode mapping, string key) =>
-        Child(mapping, key) is YamlScalarNode scalar ? scalar.Value : null;
 }
 
 /// <summary>A pod of the workload references a Secret its release does not render.</summary>

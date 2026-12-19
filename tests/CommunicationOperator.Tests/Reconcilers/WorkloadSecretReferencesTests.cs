@@ -337,7 +337,7 @@ internal class WorkloadSecretReferencesTests
 
     [Test]
     [Arguments("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: x\n  namespace: other\nspec:\n  template:\n    spec:\n      containers:\n        - name: x\n")]
-    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n  namespace: [other]\nspec:\n  containers:\n    - name: x\n")]
+    [Arguments("apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n  namespace: [\"other\"]\nspec:\n  containers:\n    - name: x\n")]
     [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: Pod\n    metadata:\n      name: x\n      namespace: other\n    spec:\n      containers:\n        - name: x\n")]
     [Arguments("apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: List\n    items:\n      - apiVersion: v1\n        kind: Pod\n        metadata:\n          name: x\n          namespace: other\n        spec:\n          containers:\n            - name: x\n")]
     [Arguments("apiVersion: example.io/v1\nkind: Runner\nmetadata:\n  name: x\n  namespace: other\nspec:\n  pod:\n    volumes: []\n")]

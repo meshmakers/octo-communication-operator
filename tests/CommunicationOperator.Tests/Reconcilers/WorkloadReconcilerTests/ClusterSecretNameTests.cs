@@ -192,14 +192,35 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task DeployWithoutTheFlag_RemovesAnOrphanedRandomSecretOfThisRelease()
+    public async Task DeployWithoutTheFlagAndWithoutAnyClusterSecret_RemovesAnOrphanedRandomSecretOfThisRelease()
+    {
+        Options.BrokerPassword = null;
+        var orphanedName = OperatorSecretName.NewRandom(Release);
+        _secrets.Put(orphanedName, MongoKey, "orphaned since the revert", OperatorLabels);
+
+        await Deploy(Adapter(receivesClusterSecrets: false) with
+        {
+            Values = [new ValueOverrideDto { Path = "secrets.own", Value = "own", IsSecret = true }],
+        });
+
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
+    }
+
+    /// <summary>
+    ///     AB#11233 with #69: an adapter without the flag still gets the broker password, so it gets a new random
+    ///     Secret, and the orphaned one of the revert is removed all the same.
+    /// </summary>
+    [Test]
+    public async Task DeployWithoutTheFlagWithTheBrokerPassword_RemovesAnOrphanedRandomSecretOfThisRelease()
     {
         var orphanedName = OperatorSecretName.NewRandom(Release);
         _secrets.Put(orphanedName, MongoKey, "orphaned since the revert", OperatorLabels);
 
         await Deploy(Adapter(receivesClusterSecrets: false));
 
-        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
+        var newName = _secrets.Names.Single();
+        await Assert.That(newName).IsNotEqualTo(orphanedName);
+        await Assert.That(OperatorSecretName.IsRandomOf(Release, newName)).IsTrue();
     }
 
     [Test]
@@ -235,6 +256,38 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
         await Assert.That(async () => await Deploy(Adapter())).Throws<WorkloadSecretReferenceException>();
 
         await Assert.That(_secrets.Names).IsEmpty();
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    /// <summary>
+    ///     AB#11233: a chart that names a foreign ServiceAccount is refused before the clean-up, so neither the plain
+    ///     Secret of the reverted operator nor an orphaned random Secret is removed, and no new Secret is written.
+    /// </summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ChartThatNamesAForeignServiceAccount_IsRefusedAndRemovesNoSecret(bool receivesClusterSecrets)
+    {
+        var orphanedName = OperatorSecretName.NewRandom(Release);
+        _secrets.Put(FixedName, MongoKey, "written by the reverted operator", OperatorLabels);
+        _secrets.Put(orphanedName, MongoKey, "orphaned since the revert", OperatorLabels);
+        Helm.UpgradeInstallDryRunAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(new HelmRenderedRelease("1.2.3",
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: adapter\nspec:\n  template:\n    spec:\n" +
+                "      serviceAccountName: communication-operator\n" +
+                "      containers:\n        - name: adapter\n          image: meshmakers/octo-mesh-adapter:1\n" +
+                "          env:\n" +
+                $"            - name: {WorkloadWriteModeBound.EnvironmentVariable}\n              value: \"AuditOnly\"\n" +
+                McpServerAllowListEnvironmentEntry(),
+                []));
+
+        await Assert.That(async () => await Deploy(Adapter(receivesClusterSecrets)))
+            .Throws<WorkloadServiceAccountException>();
+
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName, orphanedName });
         await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
             default!, default, default, default);
     }
@@ -388,16 +441,34 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
-    public async Task FlagSwitchedOff_WritesTheFixedNameAndRemovesTheClusterSecret()
+    public async Task FlagSwitchedOffWithoutAnyOtherClusterSecret_WritesTheFixedNameAndRemovesTheClusterSecret()
+    {
+        Options.BrokerPassword = null;
+        await Deploy(Adapter());
+        var flaggedName = SingleNewName();
+
+        await Deploy(Adapter(receivesClusterSecrets: false) with
+        {
+            Values = [new ValueOverrideDto { Path = "secrets.own", Value = "own", IsSecret = true }],
+        });
+
+        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
+        await Assert.That(_secrets[FixedName].Data.ContainsKey(MongoKey)).IsFalse();
+        await Assert.That(flaggedName).IsNotEqualTo(FixedName);
+    }
+
+    [Test]
+    public async Task FlagSwitchedOffWithTheBrokerPassword_WritesANewRandomNameWithoutTheDataStoreSecret()
     {
         await Deploy(Adapter());
         var flaggedName = SingleNewName();
 
         await Deploy(Adapter(receivesClusterSecrets: false));
 
-        await Assert.That(_secrets.Names).IsEquivalentTo(new[] { FixedName });
-        await Assert.That(_secrets[FixedName].Data.ContainsKey(MongoKey)).IsFalse();
-        await Assert.That(flaggedName).IsNotEqualTo(FixedName);
+        var unflaggedName = _secrets.Names.Single();
+        await Assert.That(unflaggedName).IsNotEqualTo(flaggedName);
+        await Assert.That(unflaggedName).IsNotEqualTo(FixedName);
+        await Assert.That(_secrets[unflaggedName].Data.Keys).IsEquivalentTo(new[] { "secrets.rabbitmq" });
     }
 
     [Test]
@@ -499,7 +570,8 @@ internal partial class ClusterSecretNameTests : WorkloadReconcilerTestsBase
 
     private async Task AssertNoLogAboveDebugContains(string randomPart)
     {
-        var loggedTexts = _logger.Entries.Where(entry => entry.Level > LogLevel.Debug).Select(entry => entry.Message);
+        var loggedTexts = _logger.TextsWithExceptions.Where(entry => entry.Level > LogLevel.Debug)
+            .Select(entry => entry.Text);
         await Assert.That(loggedTexts.Any(text => text.Contains(randomPart))).IsFalse();
     }
 }

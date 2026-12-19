@@ -152,6 +152,7 @@ try
     // AB#10577 - one WARN at startup when Operator:TypeRolesMode is set to an unknown value, which the operator takes as
     // Enforce (fail closed). A source guard test pins this call.
     builder.Services.AddTypeRolesModeStartupCheck();
+    builder.Services.AddOperatorServiceAccountStartupCheck();
     builder.Services.AddSingleton<IServiceClientAccessToken, ServiceClientAccessToken>();
     builder.Services
         .AddSingleton<IConfigureOptions<AuthenticatorOptions>, ConfigureOperatorAuthenticatorOptions>();

@@ -23,6 +23,29 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 public sealed class WorkloadReconciler : IWorkloadReconciler
 {
     /// <summary>
+    /// Charts whose templates read <c>secrets.rabbitmq</c> for the controller command bus. Only they get
+    /// <see cref="OperatorOptions.BrokerPassword"/>, and a workload that gets it is judged by
+    /// <see cref="WorkloadTenantValueKeys"/>. Add a chart here in the change that makes it read the value: without
+    /// the entry its render fails on <c>secrets.rabbitmq must be set</c>.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ChartsReadingBrokerPassword =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "octo-mesh-adapter",
+            "octo-loxone-adapter",
+            "octo-plug-simulation",
+            "octo-eda-adapter",
+            "octo-mqtt-adapter",
+            "octo-finapi-adapter",
+            "octo-weclapp-adapter",
+            "octo-modbus-plug",
+            "octo-modbus-socket",
+            "octo-billbee-adapter",
+            "octo-dilos-adapter",
+            "maco-app",
+        };
+
+    /// <summary>
     /// Charts that declare <c>secrets.ironOcrLicenseKey</c> and can therefore consume the
     /// operator's <see cref="OperatorOptions.IronOcrLicenseKey"/> (AB#5449). Only
     /// <c>PdfOcrExtraction@1</c> needs the licence and that node ships in the mesh adapter,
@@ -291,7 +314,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         CancellationToken cancellationToken)
     {
         var ns = ResolveNamespace(workload.WorkloadType);
-        var usesRandomSecretName = GetsClusterSecrets(workload);
+        var usesRandomSecretName = GetsClusterSecrets(workload, _options);
         var secretName = usesRandomSecretName ? OperatorSecretName.NewRandom(release) : SecretName(release);
 
         _logger.LogInformation(
@@ -345,7 +368,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
             // before its secrets are appended.
             RefuseDeniedTenantValueKeys(
-                WorkloadTenantValueKeys.Violations(workload, allowList.ClusterSecretTenantImages), workload, release);
+                WorkloadTenantValueKeys.Violations(workload, _options, allowList.ClusterSecretTenantImages), workload,
+                release);
 
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
@@ -479,11 +503,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // (no pods are created) — those are surfaced by the post-failure
                 // diagnostic collector below AND by the live watcher started
                 // before the real install.
-                var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                // Dry run, checks and install use one downloaded archive, so the repository cannot serve other content
+                // after the judgement.
+                var chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+                var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
                 // The one exception to "a reconciliation lands on the installed version": an unpinned mesh adapter
-                // whose installed chart does not render the cluster's MCP server allow-list moves to the newest chart,
+                // whose installed chart is not proven to render the cluster's MCP server allow-list moves to the newest chart,
                 // which is judged like any other; otherwise every adapter installed before the list would be refused
                 // on its first reconciliation and keep running an image that ignores the list.
                 var reconciledOnInstalledVersion = workload.IsReconciliation &&
@@ -493,10 +520,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     WorkloadMcpServerAllowListProof.Violations(rendered, mcpServerAllowList).Count > 0)
                 {
                     _logger.LogWarning(
-                        "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which does not render the cluster's list; reconciling it to the newest chart",
+                        "MCP server allow-list: workload '{WorkloadName}' (release '{Release}') runs chart version {InstalledVersion}, which is not proven to render the cluster's list; reconciling it to the newest chart",
                         workload.WorkloadName, release, chartVersion);
                     chartVersion = workload.ChartVersion;
-                    rendered = await _helm.UpgradeInstallDryRunAsync(release, chartRef,
+                    chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+                    rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                         chartVersion, ns, valuesFiles, setValues, deployToken);
                 }
 
@@ -507,6 +535,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 ApplyAllowList(await WorkloadAllowList.ManifestViolationsAsync(rendered, ns, workload.RepositoryUrl,
                         workload.ChartName, allowList, _gateway.IsNamespacedKindAsync, deployToken),
                     allowList, workload, release);
+
+                RefuseUnreadableOutput(rendered, workload, release);
 
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).
@@ -560,6 +590,25 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // Secrets, so a pod may reference only what its own release renders and its own operator Secret.
                 RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, release, secretName, ns), workload, release);
 
+                // The same namespace holds the operator's ServiceAccount and those of the other releases.
+                RefuseForeignServiceAccounts(WorkloadServiceAccounts.Violations(rendered, ns), workload, release);
+                RefuseForeignServiceAccounts(
+                    await WorkloadLiveServiceAccounts.ViolationsAsync(rendered, ns,
+                        _gateway.GetPodTemplateServiceAccountAsync, deployToken), workload, release);
+
+                var skipCrds = !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
+                    allowList);
+                var crdFiles = await _helm.ShowCrdsAsync(chartArchive, deployToken);
+                var onlySubChartsShipCrds = !string.IsNullOrWhiteSpace(crdFiles) &&
+                                            rendered is not { CrdFileNames.Count: > 0 };
+                if (skipCrds && onlySubChartsShipCrds)
+                {
+                    ApplyAllowList([WorkloadAllowList.SubChartCrdsViolation(workload.ChartName)], allowList, workload,
+                        release);
+                }
+
+                JudgeChartCrds(crdFiles, skipCrds, workload, release);
+
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
                 // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
@@ -595,14 +644,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 try
                 {
-                    // AB#10274: CRDs of sub-charts are not in the dry run's JSON; an enforcing operator skips every
-                    // crds/ directory of a chart that may not create cluster-scoped objects.
-                    var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
-                                   !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
-                                       allowList);
                     try
                     {
-                        await _helm.UpgradeInstallAsync(release, chartRef,
+                        await _helm.UpgradeInstallAsync(release, chartArchive,
                             chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
                             skipCrds);
                     }
@@ -728,7 +772,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "{Guard}: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused, lower bound {Bound} - {Violations}",
             guard, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, bound, text);
@@ -739,7 +783,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
     /// <summary>
     /// Refuses the deploy of a workload with cluster secrets whose own values set a key outside
-    /// <see cref="WorkloadTenantValueKeys.AllowedKeys"/>, naming every refused key (never a value).
+    /// <see cref="WorkloadTenantValueKeys.AllowedKeysOf"/>, naming every refused key (never a value).
     /// </summary>
     private void RefuseDeniedTenantValueKeys(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
         string release)
@@ -762,7 +806,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadValuesRefusedException(
             $"Workload value keys refused the deploy of '{workload.WorkloadName}': {violationText}. A workload that " +
             "receives cluster secrets may set only " +
-            string.Join(", ", WorkloadTenantValueKeys.AllowedKeys) +
+            string.Join(", ", WorkloadTenantValueKeys.AllowedKeysOf(workload)) +
             " in its own values, and image.repository and image.tag only where the cluster lists the repository for " +
             "its tenant (WorkloadAllowList:ClusterSecretTenantImages).");
     }
@@ -791,6 +835,78 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             "reference only the Secrets its release renders and its own operator Secret.");
     }
 
+    private void RefuseForeignServiceAccounts(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        _logger.LogError(
+            "Workload ServiceAccounts: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadServiceAccountException(
+            $"Workload ServiceAccounts refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may run " +
+            "only as 'default' or as a ServiceAccount its release manifest renders, and a token Secret may name only " +
+            "such a rendered account. To take an account away from a running workload, render serviceAccountName: default.");
+    }
+
+    private void JudgeChartCrds(string crdFiles, bool skipCrds, WorkloadDeployedDto workload, string release)
+    {
+        if (string.IsNullOrWhiteSpace(crdFiles))
+        {
+            return;
+        }
+
+        if (skipCrds)
+        {
+            _logger.LogWarning(
+                "Workload chart crds/: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') is installed without its crds/ files, because it is not on ClusterScopedCharts",
+                workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release);
+            return;
+        }
+
+        var violations = WorkloadChartCrds.Violations(crdFiles);
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        _logger.LogError(
+            "Workload chart crds/: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+            violationText);
+        throw new WorkloadChartCrdsException(
+            $"Workload chart crds/ refused the deploy of '{workload.WorkloadName}': {violationText}. The crds/ files of " +
+            $"chart '{workload.ChartName}' and of its sub-charts may hold only CustomResourceDefinitions.");
+    }
+
+    /// <summary>
+    /// Every check after this point judges what it can read; output it cannot read strictly is refused here, in every
+    /// mode, so that the refusal names the cause and not the first check that stumbles over it.
+    /// </summary>
+    private void RefuseUnreadableOutput(HelmRenderedRelease? rendered, WorkloadDeployedDto workload, string release)
+    {
+        var problems = rendered is null ? [] : RenderedManifestDocuments.Problems(rendered);
+        if (problems.Count == 0)
+        {
+            return;
+        }
+
+        var problemText = OperatorSecretName.Redact(string.Join("; ", problems.Take(10)));
+        _logger.LogError(
+            "Rendered output: chart '{ChartName}' of workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') cannot be read strictly - {Problems}",
+            workload.ChartName, workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
+            problemText);
+        throw new RenderedOutputUnreadableException(
+            $"Rendered output refused the deploy of '{workload.WorkloadName}': the output of chart " +
+            $"'{workload.ChartName}' cannot be read strictly - {problemText}. The operator reads rendered output only " +
+            "in the forms Kubernetes reads the same way, in every allow-list mode; write mappings and lists in block style.");
+    }
+
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
         string release)
     {
@@ -799,7 +915,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "MCP server allow-list: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
             workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
@@ -853,14 +969,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 _logger.LogWarning(
                     "Workload allow-list (Audit): workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') would be refused in Enforce - {Violation}",
                     workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release,
-                    violation.ToString());
+                    OperatorSecretName.Redact(violation.ToString()));
             }
 
             return;
         }
 
         const int shown = 10;
-        var text = string.Join("; ", violations.Take(shown).Select(v => v.ToString()));
+        var text = OperatorSecretName.Redact(
+            string.Join("; ", violations.Take(shown).Select(violation => violation.ToString())));
         if (violations.Count > shown)
         {
             text += $"; and {violations.Count - shown} more";
@@ -1365,11 +1482,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
         if (existingSecret is not null && !owner.Owns(existingSecret.Metadata))
         {
+            var loggedSecretName = OperatorSecretName.Redact(secretName);
             _logger.LogError(
                 "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload '{WorkloadName}' (rtId {WorkloadRtId}); deploy refused",
-                secretName, ns, workload.WorkloadName, workload.WorkloadRtId);
+                loggedSecretName, ns, workload.WorkloadName, workload.WorkloadRtId);
             throw new WorkloadSecretReferenceException(
-                $"Secret '{secretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
+                $"Secret '{loggedSecretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
                 "the operator neither replaces nor deletes it.");
         }
 
@@ -1426,25 +1544,34 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
     /// <summary>
     /// Whether the operator gives a workload of this kind any secret of its own. The one rule for both
-    /// <see cref="AppendClusterSecrets"/> and <see cref="WorkloadTenantValueKeys"/>: with
-    /// <c>ReceivesClusterSecrets</c> set, a kind that may receive one is judged by its value keys; a new kind may.
+    /// <see cref="AppendClusterSecrets"/> and <see cref="GetsClusterSecrets"/>; a new kind may until it is excluded here.
     /// </summary>
     internal static bool MayReceiveOperatorSecrets(WorkloadTypeDto workloadType) =>
         workloadType != WorkloadTypeDto.AgentHost;
 
     /// <summary>
-    /// Whether the deploy hands out cluster secrets: then the workload's own values are judged and its operator Secret
-    /// takes a new random name.
+    /// Whether the deploy hands out cluster secrets - the opt-in ones, the broker password or the OCR licence key:
+    /// then the workload's own values are judged and its operator Secret takes a new random name. The Dash0 token
+    /// does not count, because browsers receive it.
     /// </summary>
-    internal static bool GetsClusterSecrets(WorkloadDeployedDto workload) =>
-        workload.ReceivesClusterSecrets && MayReceiveOperatorSecrets(workload.WorkloadType);
+    internal static bool GetsClusterSecrets(WorkloadDeployedDto workload, OperatorOptions options) =>
+        MayReceiveOperatorSecrets(workload.WorkloadType) &&
+        (workload.ReceivesClusterSecrets ||
+         SecretForChart(options.BrokerPassword, workload.ChartName, ChartsReadingBrokerPassword) is not null ||
+         SecretForChart(options.IronOcrLicenseKey, workload.ChartName, ChartsReadingIronOcrLicense) is not null);
+
+    private static string? SecretForChart(string? secret, string? chartName, IReadOnlySet<string> chartsReadingIt)
+    {
+        var readsTheSecret = chartName is not null && chartsReadingIt.Contains(chartName);
+        return readsTheSecret && !string.IsNullOrEmpty(secret) ? secret : null;
+    }
 
     /// <summary>
     /// Returns the workload's existing overrides plus any cluster-credential
     /// overrides the operator can supply, in three tiers. The broker
-    /// password (<c>secrets.rabbitmq</c>) is injected unconditionally —
-    /// every adapter needs the controller command bus. The root CA
-    /// (<c>secrets.rootCa</c>) is likewise injected unconditionally whenever
+    /// password (<c>secrets.rabbitmq</c>) goes to the charts of
+    /// <see cref="ChartsReadingBrokerPassword"/>, whatever the opt-in. The root CA
+    /// (<c>secrets.rootCa</c>) is injected unconditionally whenever
     /// configured — every workload needs the same TLS trust anchor to reach
     /// the Communication Controller — but unlike every other entry here it
     /// is not secret-flagged, since the workload chart's own
@@ -1488,12 +1615,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         // but it would materialise a commercial licence key into the Secret of every
         // Loxone, Modbus and Zenon pod in the estate for no purpose. Same reasoning
         // the data-store gate below is built on.
-        if (!string.IsNullOrEmpty(options.IronOcrLicenseKey)
-            && chartName is not null
-            && ChartsReadingIronOcrLicense.Contains(chartName))
+        if (SecretForChart(options.IronOcrLicenseKey, chartName, ChartsReadingIronOcrLicense) is { } ironOcrLicenseKey)
         {
             injected.Add(new ValueOverrideDto
-                { Path = "secrets.ironOcrLicenseKey", Value = options.IronOcrLicenseKey, IsSecret = true });
+                { Path = "secrets.ironOcrLicenseKey", Value = ironOcrLicenseKey, IsSecret = true });
         }
 
         // Dash0 browser-RUM ingest token. Gated on the chart for the same reason as the OCR
@@ -1509,24 +1634,17 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 { Path = "secrets.dash0WebAuthToken", Value = options.Dash0WebAuthToken, IsSecret = true });
         }
 
-        // The RabbitMQ broker password is part of the basic controller↔adapter
-        // contract — every adapter needs the command bus, regardless of whether
-        // it also touches data stores. Inject it whenever the operator has a
-        // BrokerPassword, independent of the ReceivesClusterSecrets opt-in.
-        // Previously this was lumped into the cluster-secrets gate, which made
-        // pure edge adapters (e.g. Modbus / Loxone) fail the chart's
-        // `secrets.rabbitmq must be set` validation unless the user enabled a
-        // flag whose name implies cluster-integration semantics it doesn't
-        // actually need.
-        if (!string.IsNullOrEmpty(options.BrokerPassword))
+        // The RabbitMQ broker password is part of the basic controller↔adapter contract, so it does not depend on
+        // ReceivesClusterSecrets: pure edge adapters (Modbus, Loxone) need the command bus too. It is one password for
+        // the whole installation, so only charts that read it get it.
+        if (SecretForChart(options.BrokerPassword, chartName, ChartsReadingBrokerPassword) is { } brokerPassword)
         {
-            injected.Add(new ValueOverrideDto { Path = "secrets.rabbitmq", Value = options.BrokerPassword, IsSecret = true });
+            injected.Add(new ValueOverrideDto { Path = "secrets.rabbitmq", Value = brokerPassword, IsSecret = true });
         }
 
         // The root CA the operator itself was given trusts the same
         // private-CA cluster the workload's TLS connection to the
-        // Communication Controller needs to validate. Same unconditional
-        // gate as BrokerPassword — a workload with ReceivesClusterSecrets
+        // Communication Controller needs to validate. Unconditional: a workload with ReceivesClusterSecrets
         // false (e.g. the simulation adapter) still talks TLS to the
         // controller and would otherwise fail the handshake and never
         // register. Not secret-flagged: the workload chart's own
@@ -1543,7 +1661,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         // tenant's data behind them. A pool member executes work for tenants other than the one
         // that owns it, and a lease is the mechanism that hands it exactly one tenant at a time;
         // a standing credential to all of them makes that mechanism decorative. What a member does
-        // get is the two unconditional tiers above (the RabbitMQ command bus and the TLS trust
+        // get is the tiers above (the RabbitMQ command bus by its chart and the TLS trust
         // anchor, neither of which carries tenant authority) plus its own per-release secret in
         // the platform namespace. The controller refuses to set ReceivesClusterSecrets on a deployment site as
         // well — two gates, one on each side of the wire, because either side alone is one edit
@@ -1725,9 +1843,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
         catch (Exception e)
         {
-            _logger.LogWarning(e,
-                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant",
-                release);
+            _logger.LogWarning(
+                "Could not write the owner reference onto release '{Release}'; the adapter pool will not be garbage-collected with its tenant ({ExceptionType}): {Reason}",
+                release, e.GetType().FullName, OperatorSecretName.Redact(e.ToString()));
         }
     }
 

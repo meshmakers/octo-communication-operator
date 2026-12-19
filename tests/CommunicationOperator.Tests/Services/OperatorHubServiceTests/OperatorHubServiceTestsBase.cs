@@ -1,8 +1,8 @@
 using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 using Meshmakers.Octo.Communication.Operator.Services;
+using Meshmakers.Octo.Communication.Operator.Tests.Common;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Communication.Operator.Tests.Services.OperatorHubServiceTests;
@@ -17,6 +17,8 @@ public abstract class OperatorHubServiceTestsBase : IDisposable
     protected readonly IDeploymentSiteService DeploymentSiteService;
     protected readonly OperatorOptions OperatorOptions;
     protected readonly OperatorHubService Service;
+
+    private protected readonly CapturingLogger<OperatorHubService> ServiceLogger = new();
 
     protected OperatorHubServiceTestsBase()
     {
@@ -34,7 +36,7 @@ public abstract class OperatorHubServiceTestsBase : IDisposable
         var serviceProvider = services.BuildServiceProvider();
 
         Service = new OperatorHubService(
-            NullLogger<OperatorHubService>.Instance,
+            ServiceLogger,
             Microsoft.Extensions.Options.Options.Create(OperatorOptions),
             ClientFactory,
             DeploymentSiteManager,

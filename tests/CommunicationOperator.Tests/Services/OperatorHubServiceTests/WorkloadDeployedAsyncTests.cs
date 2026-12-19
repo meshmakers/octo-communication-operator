@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.Sdk.ServiceClient.CommunicationControllerServices;
@@ -114,6 +115,29 @@ public class WorkloadDeployedAsyncTests : OperatorHubServiceTestsBase
                 report.Message.Contains("not found") && !report.Message.Contains(randomPart)));
 
         await ((IHostedService)Service).StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task FailedScale_LogsWithoutTheRandomPartOfASecretName()
+    {
+        const string randomPart = "cs0123456789abcdef0123456789abcdef";
+        WorkloadReconciler.ScaleAsync(Arg.Any<ScaleWorkloadDto>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException($"deployments.apps \"acme-{randomPart}-octo-secrets\" not found"));
+
+        await Service.ScaleWorkloadAsync(new ScaleWorkloadDto
+        {
+            TenantId = TenantId,
+            WorkloadName = "meshtest-adapter",
+            WorkloadRtId = "66004fda527ac79a03ecedd7",
+        });
+        await Service.WhenWorkloadCommandsIdleAsync();
+
+        var loggedText = string.Join("\n", ServiceLogger.TextsWithExceptions.Select(entry => entry.Text));
+        await Assert.That(loggedText).Contains("acme-***-octo-secrets");
+        var scaleFailure = ServiceLogger.PropertyEntries.Single(entry => entry.Level == LogLevel.Error).Properties;
+        await Assert.That(scaleFailure["ExceptionType"]).IsEqualTo(typeof(InvalidOperationException).FullName);
+        await Assert.That(loggedText).Contains("\n   at ");
+        await Assert.That(loggedText).DoesNotContain(randomPart);
     }
 
     // ---- AB#10273: the report carries the chart version helm actually installed ----------------------------------------

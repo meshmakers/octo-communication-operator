@@ -351,6 +351,78 @@ internal class HelmRunnerTests
     }
 
     [Test]
+    [Arguments("1.2.3", true)]
+    [Arguments("", false)]
+    public async Task PullAsync_ReturnsTheDownloadedArchive(string version, bool passesVersion)
+    {
+        var destinationDirectory = Directory.CreateTempSubdirectory("pull-test-").FullName;
+        try
+        {
+            IReadOnlyList<string>? pullArguments = null;
+            _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call =>
+            {
+                pullArguments = call.ArgAt<IReadOnlyList<string>>(0);
+                File.WriteAllText(Path.Combine(pullArguments[^1], "chart-1.2.3.tgz"), string.Empty);
+                return new HelmProcessResult(0, string.Empty, string.Empty);
+            });
+
+            var firstArchive = await _runner.PullAsync("repo/chart", version, destinationDirectory, CancellationToken.None);
+            var secondArchive = await _runner.PullAsync("repo/chart", version, destinationDirectory, CancellationToken.None);
+
+            await Assert.That(pullArguments!.Take(2)).IsEquivalentTo(["pull", "repo/chart"]);
+            await Assert.That(pullArguments!.Contains("--version")).IsEqualTo(passesVersion);
+            await Assert.That(File.Exists(firstArchive)).IsTrue();
+            await Assert.That(Path.GetFileName(firstArchive)).IsEqualTo("chart-1.2.3.tgz");
+            await Assert.That(secondArchive).IsNotEqualTo(firstArchive);
+        }
+        finally
+        {
+            Directory.Delete(destinationDirectory, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task PullAsync_WithoutAnArchive_Fails()
+    {
+        var destinationDirectory = Directory.CreateTempSubdirectory("pull-test-").FullName;
+        try
+        {
+            await Assert.That(async () =>
+                    await _runner.PullAsync("repo/chart", "1.0.0", destinationDirectory, CancellationToken.None))
+                .Throws<HelmException>();
+        }
+        finally
+        {
+            Directory.Delete(destinationDirectory, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task ShowCrdsAsync_ReturnsWhatHelmPrints()
+    {
+        _invoker.InvokeAsync(Arg.Is<IReadOnlyList<string>>(arguments =>
+                arguments.SequenceEqual(new[] { "show", "crds", "/charts/chart.tgz" })), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(0, "---\nkind: X\n", string.Empty));
+
+        await Assert.That(await _runner.ShowCrdsAsync("/charts/chart.tgz", CancellationToken.None))
+            .IsEqualTo("---\nkind: X\n");
+    }
+
+    [Test]
+    public async Task ShowCrdsAsync_Failure_NeverCarriesTheOutput()
+    {
+        _invoker.InvokeAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmProcessResult(1, "never-shown-value", "broken chart"));
+
+        var failure = await Assert.That(async () =>
+                await _runner.ShowCrdsAsync("/charts/chart.tgz", CancellationToken.None))
+            .Throws<HelmException>();
+
+        await Assert.That(failure!.StdOut).IsEmpty();
+        await Assert.That(failure.StdErr).Contains("broken chart");
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task UpgradeInstallAsync_SkipCrds_AddsTheFlagOnlyWhenAsked(bool skip)

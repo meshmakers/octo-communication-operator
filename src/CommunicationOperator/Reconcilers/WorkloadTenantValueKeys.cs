@@ -17,8 +17,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     cluster lists that exact repository for the workload's tenant (<see cref="WorkloadAllowListOptions.ClusterSecretTenantImages" />);
 ///     then the repository must be listed and the tag a plain tag. Charts render some of these values unquoted, so a scalar key takes only a
 ///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
-///     secret, repository or helm run. Workloads without cluster secrets are not judged, nor
-///     is an agent host, which gets none whatever its flag says.
+///     secret, repository or helm run. Judged is every workload <see cref="WorkloadReconciler.GetsClusterSecrets" />
+///     names, also one without the flag that gets only the broker password or the OCR licence key. An adapter pool may
+///     name its own ids, and maco-app its own client.
 /// </summary>
 public static class WorkloadTenantValueKeys
 {
@@ -26,7 +27,16 @@ public static class WorkloadTenantValueKeys
     private const int MaximumNodes = 10_000;
     private const int MaximumValueLength = 256;
     private const string ServiceAccountClientSecretKey = "secrets.serviceAccountClientSecret";
+    private const string MacoChartName = "maco-app";
+    private const string MacoClientSecretKey = "secrets.communicationClientSecret";
     private const string ImageRepositoryKey = "image.repository";
+
+    /// <summary>
+    ///     Allowed only in <c>ValuesYaml</c> and only as the plain YAML boolean <c>false</c>: it can only keep the
+    ///     certificate validation on. A ValueOverride is written as a quoted string, and the chart's
+    ///     <c>if .Values.ignoreCertificateValidation</c> reads the string <c>"false"</c> as true, so that form stays refused.
+    /// </summary>
+    private const string IgnoreCertificateValidationKey = "ignoreCertificateValidation";
     private const string ImageTagKey = "image.tag";
 
     /// <summary>The image keys a tenant may set only with a cluster entry for it.</summary>
@@ -52,39 +62,50 @@ public static class WorkloadTenantValueKeys
     /// <summary>A plain image tag (the OCI tag grammar): no digest, no '/', ':' or '@', at most 128 characters.</summary>
     private static readonly Regex ImageTag = new(@"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant);
 
-    /// <summary>Keys that take one scalar and nothing below them, with the form of that scalar.</summary>
-    private static readonly IReadOnlyDictionary<string, Regex?> ScalarKeys = new Dictionary<string, Regex?>(StringComparer.Ordinal)
-    {
-        ["replicaCount"] = PlainNumber,
-        ["terminationGracePeriodSeconds"] = PlainNumber,
-        ["logLevel"] = PlainWord,
-        ["logLevelRoot"] = PlainWord,
-        ["runtimeReadGuard.mode"] = PlainWord,
-        ["dataPermissions.defaultWriteMode"] = PlainWord,
-        ["dataPermissions.typeRolesMode"] = PlainWord,
-        ["serviceAccountClientId"] = ClientIdentifier,
-        ["llmGatewayUrl"] = HttpUrl,
-        [ServiceAccountClientSecretKey] = null
-    };
+    /// <summary>What the value of a scalar key must be, and the words a refusal uses for it.</summary>
+    private sealed record ScalarRule(Func<string, bool> Accepts, string Description, bool AcceptsEmpty = true,
+        bool MaySecretOverrideSetIt = false, bool MustSecretOverrideSetIt = false);
+
+    private static readonly ScalarRule NumberRule = new(PlainNumber.IsMatch, "a plain number");
+    private static readonly ScalarRule WordRule = new(PlainWord.IsMatch, "a plain word");
+    private static readonly ScalarRule ClientIdentifierRule = new(ClientIdentifier.IsMatch, "a client id");
+
+    /// <summary>Keys every judged workload may set; each takes one scalar and nothing below it.</summary>
+    private static readonly IReadOnlyDictionary<string, ScalarRule> CommonScalarKeys =
+        new Dictionary<string, ScalarRule>(StringComparer.Ordinal)
+        {
+            ["replicaCount"] = NumberRule,
+            ["terminationGracePeriodSeconds"] = NumberRule,
+            ["logLevel"] = WordRule,
+            ["logLevelRoot"] = WordRule,
+            ["runtimeReadGuard.mode"] = WordRule,
+            ["dataPermissions.defaultWriteMode"] = WordRule,
+            ["dataPermissions.typeRolesMode"] = WordRule,
+            ["serviceAccountClientId"] = ClientIdentifierRule,
+            ["llmGatewayUrl"] = new(HttpUrl.IsMatch, "an absolute http(s) URL without user info, query or fragment"),
+            [ServiceAccountClientSecretKey] = new(IsSingleLine, "a single line", MaySecretOverrideSetIt: true)
+        };
 
     /// <summary>Keys a workload may set with everything below them; every value below is a single line.</summary>
     public static readonly IReadOnlyList<string> AllowedMapKeys = ["resources", "autoscaling", "nodeSelector", "tolerations", "affinity"];
 
-    /// <summary>Every key a workload may set: <see cref="AllowedMapKeys" /> and the scalar keys.</summary>
-    public static IReadOnlyList<string> AllowedKeys => [.. AllowedMapKeys, .. ScalarKeys.Keys];
+    /// <summary>Every key <paramref name="workload" /> may set: <see cref="AllowedMapKeys" /> and its scalar keys.</summary>
+    public static IReadOnlyList<string> AllowedKeysOf(WorkloadDeployedDto workload) =>
+        [.. AllowedMapKeys, .. ScalarKeysOf(workload).Keys];
 
     /// <summary>Every refused key or value of <paramref name="workload" />, without any tenant image entry.</summary>
-    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload) => Violations(workload, []);
+    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload, OperatorOptions options) =>
+        Violations(workload, options, []);
 
     /// <summary>
     ///     Every refused key or value of <paramref name="workload" />, never the value itself; empty when none.
     ///     <paramref name="tenantImages" /> are the cluster's entries; only those of the workload's own tenant (as the
     ///     controller deploys it) count.
     /// </summary>
-    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload,
+    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload, OperatorOptions options,
         IReadOnlyList<WorkloadAllowListTenantImageOptions> tenantImages)
     {
-        if (!WorkloadReconciler.GetsClusterSecrets(workload))
+        if (!WorkloadReconciler.GetsClusterSecrets(workload, options))
         {
             return [];
         }
@@ -95,17 +116,28 @@ public static class WorkloadTenantValueKeys
             .Select(entry => entry.Repository)
             .Where(repository => !string.IsNullOrEmpty(repository))
             .ToHashSet(StringComparer.Ordinal);
-        var imageLeaves = new List<(string Source, string KeyPath, YamlNode? ValueNode)>();
+        var imageLeaves = new List<(string Source, string KeyPath, YamlNode ValueNode)>();
+        var scalarKeys = ScalarKeysOf(workload);
         var violations = new List<string>();
-        foreach (var (keyPath, valueNode) in ValuesYamlLeaves(workload.ValuesYaml, violations))
+        foreach (var (keyPath, valueNode) in ValuesYamlLeaves(workload.ValuesYaml, scalarKeys, violations))
         {
+            if (keyPath == IgnoreCertificateValidationKey)
+            {
+                if (!IsPlainFalse(valueNode))
+                {
+                    violations.Add($"ValuesYaml value of key '{keyPath}' is not the plain boolean false");
+                }
+
+                continue;
+            }
+
             if (TenantImageKeys.Contains(keyPath))
             {
                 imageLeaves.Add(("ValuesYaml", keyPath, valueNode));
                 continue;
             }
 
-            JudgeLeaf(violations, "ValuesYaml", keyPath, valueNode);
+            JudgeLeaf(scalarKeys, violations, "ValuesYaml", keyPath, valueNode);
         }
 
         foreach (var valueOverride in workload.Values ?? [])
@@ -122,20 +154,31 @@ public static class WorkloadTenantValueKeys
                 continue;
             }
 
-            if (valueOverride.IsSecret && keyPath != ServiceAccountClientSecretKey)
+            if (valueOverride.IsSecret)
             {
-                violations.Add($"ValueOverride key '{keyPath}' is secret-flagged");
+                if (!scalarKeys.TryGetValue(keyPath, out var secretRule) || !secretRule.MaySecretOverrideSetIt)
+                {
+                    violations.Add($"ValueOverride key '{keyPath}' is secret-flagged");
+                }
+
                 continue;
             }
 
-            var valueNode = valueOverride.IsSecret ? null : new YamlScalarNode(valueOverride.Value);
+            if (keyPath == IgnoreCertificateValidationKey)
+            {
+                violations.Add($"ValueOverride key '{keyPath}' (a ValueOverride is rendered as a string, which the " +
+                               "chart reads as true; set it to false in ValuesYaml)");
+                continue;
+            }
+
+            var valueNode = new YamlScalarNode(valueOverride.Value);
             if (TenantImageKeys.Contains(keyPath))
             {
                 imageLeaves.Add(("ValueOverride", keyPath, valueNode));
                 continue;
             }
 
-            JudgeLeaf(violations, "ValueOverride", keyPath, valueNode);
+            JudgeLeaf(scalarKeys, violations, "ValueOverride", keyPath, valueNode);
         }
 
         JudgeImageLeaves(violations, imageLeaves, listedRepositories);
@@ -148,7 +191,7 @@ public static class WorkloadTenantValueKeys
     ///     version of the chart's own image.
     /// </summary>
     private static void JudgeImageLeaves(List<string> violations,
-        List<(string Source, string KeyPath, YamlNode? ValueNode)> imageLeaves, HashSet<string> listedRepositories)
+        List<(string Source, string KeyPath, YamlNode ValueNode)> imageLeaves, HashSet<string> listedRepositories)
     {
         var repositoryLeaves = imageLeaves.Where(leaf => leaf.KeyPath == ImageRepositoryKey).ToList();
         var hasOnlyListedRepositories = repositoryLeaves.Count > 0 && repositoryLeaves.All(leaf =>
@@ -177,16 +220,45 @@ public static class WorkloadTenantValueKeys
         }
     }
 
-    private static string? ScalarValue(YamlNode? valueNode) =>
+    /// <summary>The unquoted scalar <c>false</c> without a tag, which helm reads as the boolean false.</summary>
+    private static bool IsPlainFalse(YamlNode valueNode) =>
+        valueNode is YamlScalarNode { Style: ScalarStyle.Plain, Value: "false" } scalar &&
+        scalar.Tag.IsEmpty;
+
+    private static string? ScalarValue(YamlNode valueNode) =>
         valueNode is YamlScalarNode { Value: { Length: > 0 } value } ? value : null;
 
-    private static void JudgeLeaf(List<string> violations, string source, string keyPath, YamlNode? valueNode)
+    private static IReadOnlyDictionary<string, ScalarRule> ScalarKeysOf(WorkloadDeployedDto workload)
     {
-        if (ScalarKeys.TryGetValue(keyPath, out var scalarForm))
+        var scalarKeys = new Dictionary<string, ScalarRule>(CommonScalarKeys, StringComparer.Ordinal);
+        if (workload.WorkloadType == WorkloadTypeDto.AdapterPool)
         {
-            if (!IsPlainScalar(valueNode, scalarForm))
+            // The controller keeps an id the entity pins itself, so another tenant's id has to be refused here.
+            scalarKeys["adapterPool.poolTenantId"] = OwnIdRule(workload.TenantId);
+            scalarKeys["adapterPool.poolRtId"] = OwnIdRule(workload.WorkloadRtId);
+        }
+
+        if (workload.ChartName == MacoChartName)
+        {
+            scalarKeys["communicationClientId"] = ClientIdentifierRule;
+            scalarKeys[MacoClientSecretKey] = new ScalarRule(IsSingleLine, "a secret-flagged ValueOverride",
+                MaySecretOverrideSetIt: true, MustSecretOverrideSetIt: true);
+        }
+
+        return scalarKeys;
+    }
+
+    private static ScalarRule OwnIdRule(string ownId) =>
+        new(value => string.Equals(value, ownId, StringComparison.Ordinal), "the pool's own id", AcceptsEmpty: false);
+
+    private static void JudgeLeaf(IReadOnlyDictionary<string, ScalarRule> scalarKeys, List<string> violations,
+        string source, string keyPath, YamlNode valueNode)
+    {
+        if (scalarKeys.TryGetValue(keyPath, out var scalarRule))
+        {
+            if (scalarRule.MustSecretOverrideSetIt || !IsAcceptedScalar(valueNode, scalarRule))
             {
-                violations.Add($"{source} value of key '{keyPath}' is not {FormDescription(scalarForm)}");
+                violations.Add($"{source} value of key '{keyPath}' is not {scalarRule.Description}");
             }
 
             return;
@@ -205,37 +277,15 @@ public static class WorkloadTenantValueKeys
         }
     }
 
-    private static string FormDescription(Regex? scalarForm)
+    private static bool IsAcceptedScalar(YamlNode valueNode, ScalarRule scalarRule) => valueNode switch
     {
-        if (scalarForm == PlainNumber)
-        {
-            return "a plain number";
-        }
-
-        if (scalarForm == PlainWord)
-        {
-            return "a plain word";
-        }
-
-        if (scalarForm == HttpUrl)
-        {
-            return "an absolute http(s) URL without user info, query or fragment";
-        }
-
-        return scalarForm == ClientIdentifier ? "a client id" : "a single line";
-    }
-
-    private static bool IsPlainScalar(YamlNode? valueNode, Regex? scalarForm) => valueNode switch
-    {
-        null => true,
-        YamlScalarNode { Value: null or "" } => true,
-        YamlScalarNode scalar => scalarForm?.IsMatch(scalar.Value!) ?? IsSingleLine(scalar.Value!),
+        YamlScalarNode { Value: null or "" } => scalarRule.AcceptsEmpty,
+        YamlScalarNode scalar => scalarRule.Accepts(scalar.Value!),
         _ => false
     };
 
-    private static bool IsSingleLineTree(YamlNode? valueNode) => valueNode switch
+    private static bool IsSingleLineTree(YamlNode valueNode) => valueNode switch
     {
-        null => true,
         YamlScalarNode scalar => IsSingleLine(scalar.Value ?? string.Empty),
         YamlSequenceNode sequence => sequence.Children.All(IsSingleLineTree),
         YamlMappingNode mapping => mapping.Children.All(entry => IsSingleLineTree(entry.Key) && IsSingleLineTree(entry.Value)),
@@ -248,7 +298,8 @@ public static class WorkloadTenantValueKeys
     private static bool IsLineBreakOrControl(char character) =>
         character is '\u0085' or '\u2028' or '\u2029' || (char.IsControl(character) && character != '\t');
 
-    private static List<(string KeyPath, YamlNode ValueNode)> ValuesYamlLeaves(string? valuesYaml, List<string> violations)
+    private static List<(string KeyPath, YamlNode ValueNode)> ValuesYamlLeaves(string? valuesYaml,
+        IReadOnlyDictionary<string, ScalarRule> scalarKeys, List<string> violations)
     {
         var leaves = new List<(string, YamlNode)>();
         if (string.IsNullOrWhiteSpace(valuesYaml))
@@ -291,7 +342,7 @@ public static class WorkloadTenantValueKeys
             switch (document.RootNode)
             {
                 case YamlMappingNode rootMapping:
-                    CollectLeaves(rootMapping, string.Empty, leaves, violations);
+                    CollectLeaves(rootMapping, string.Empty, scalarKeys, leaves, violations);
                     break;
                 case YamlScalarNode { Value: null or "" or "~" or "null" }:
                     break;
@@ -385,8 +436,8 @@ public static class WorkloadTenantValueKeys
         }
     }
 
-    private static void CollectLeaves(YamlMappingNode mapping, string parentPath, List<(string, YamlNode)> leaves,
-        List<string> violations)
+    private static void CollectLeaves(YamlMappingNode mapping, string parentPath,
+        IReadOnlyDictionary<string, ScalarRule> scalarKeys, List<(string, YamlNode)> leaves, List<string> violations)
     {
         foreach (var (keyNode, valueNode) in mapping.Children)
         {
@@ -399,10 +450,11 @@ public static class WorkloadTenantValueKeys
             }
 
             var keyPath = parentPath.Length == 0 ? key : $"{parentPath}.{key}";
-            var isScalarKey = ScalarKeys.ContainsKey(keyPath) || TenantImageKeys.Contains(keyPath);
+            var isScalarKey = scalarKeys.ContainsKey(keyPath) || TenantImageKeys.Contains(keyPath) ||
+                              keyPath == IgnoreCertificateValidationKey;
             if (!isScalarKey && valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
             {
-                CollectLeaves(childMapping, keyPath, leaves, violations);
+                CollectLeaves(childMapping, keyPath, scalarKeys, leaves, violations);
             }
             else
             {
