@@ -10,7 +10,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     Every workload shares its namespace with the ServiceAccounts of the operator and of the other releases. Its pods
 ///     may therefore run only as <c>default</c> or as an account its own release manifest renders, and a token Secret it
 ///     renders may name only such a rendered account. An account a hook renders is refused: helm replaces an existing
-///     object of a hook's name.
+///     object of a hook's name. A pod of an object outside the release namespace is refused whatever account it names
+///     or leaves out: the accounts rendered and <c>default</c> are those of the release namespace, and in another
+///     namespace even <c>default</c> may hold rights (the namespace rule of the allow-list only warns in Audit).
 /// </summary>
 public static class WorkloadServiceAccounts
 {
@@ -39,7 +41,7 @@ public static class WorkloadServiceAccounts
 
         foreach (var root in manifestRoots.Concat(hookRoots))
         {
-            violations.AddRange(PodViolations(root, renderedAccounts));
+            violations.AddRange(PodViolations(root, renderedAccounts, releaseNamespace));
             violations.AddRange(TokenSecretViolations(root, renderedAccounts, releaseNamespace));
         }
 
@@ -54,10 +56,22 @@ public static class WorkloadServiceAccounts
         accountName is null or "" or DefaultAccount || renderedAccounts.Contains(accountName);
 
     /// <summary>Judges the account keys of every mapping, because a custom resource can carry them outside a pod.</summary>
-    private static IEnumerable<string> PodViolations(YamlNode root, HashSet<string> renderedAccounts)
+    private static IEnumerable<string> PodViolations(YamlNode root, HashSet<string> renderedAccounts,
+        string releaseNamespace)
     {
         foreach (var (mapping, owner) in OwnedMappings(root))
         {
+            if (!IsOwnedInNamespace(owner, releaseNamespace))
+            {
+                if (IsPodSpec(mapping) || PodAccountKeys.Any(accountKey => Child(mapping, accountKey) is YamlScalarNode))
+                {
+                    yield return $"a pod of {Shown(owner)} runs outside the release namespace, where no ServiceAccount " +
+                                 "of the release and not its default account can be checked";
+                }
+
+                continue;
+            }
+
             foreach (var accountKey in PodAccountKeys)
             {
                 var accountNode = Child(mapping, accountKey);
@@ -72,6 +86,15 @@ public static class WorkloadServiceAccounts
             }
         }
     }
+
+    /// <summary>
+    ///     True when the nearest object around a mapping is in the release namespace (no namespace, empty, or that
+    ///     one). A namespace that is no text counts as another namespace; a mapping without an object around it counts
+    ///     as in the release namespace, because nothing of it is applied on its own.
+    /// </summary>
+    internal static bool IsOwnedInNamespace(YamlMappingNode? owner, string releaseNamespace) =>
+        owner is null || Child(owner, "metadata") is not YamlMappingNode metadata ||
+        IsInNamespace(metadata, releaseNamespace);
 
     private static bool IsFieldOfASchema(YamlMappingNode mapping, YamlNode accountNode) =>
         accountNode is not YamlScalarNode && !IsPodSpec(mapping);

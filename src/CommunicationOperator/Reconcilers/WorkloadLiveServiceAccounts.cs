@@ -31,7 +31,10 @@ public static class WorkloadLiveServiceAccounts
 
         var manifestRoots = Documents(rendered.Manifest, "the rendered manifest", violations);
         var renderedAccounts = WorkloadServiceAccounts.RenderedAccounts(manifestRoots, releaseNamespace);
+        // An object outside the release namespace is refused by WorkloadServiceAccounts; its live copy is not read
+        // here, because the read looks in the release namespace only.
         foreach (var (kind, name) in manifestRoots.SelectMany(RenderedManifestDocuments.CreatedObjects)
+                     .Where(workload => WorkloadServiceAccounts.IsOwnedInNamespace(workload, releaseNamespace))
                      .Where(NamesNoAccount)
                      .Select(KindAndName).Where(workload => workload.Name.Length > 0))
         {

@@ -258,4 +258,66 @@ internal class WorkloadServiceAccountsTests
         await Assert.That(violations[0]).Contains("Bundle/outer");
         await Assert.That(violations[1]).Contains("Pod/runner");
     }
+
+    private static string DeploymentIn(string namespaceLine, string podSpecLines) =>
+        $"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n{namespaceLine}spec:\n  template:\n    spec:\n" +
+        $"{podSpecLines}      containers:\n        - name: app\n";
+
+    /// <summary>
+    ///     AB#11233 (Kassandra round 1 of the recut): the rendered accounts and <c>default</c> are those of the release
+    ///     namespace, so a pod of an object in another namespace is refused whatever account it names or leaves out.
+    /// </summary>
+    [Test]
+    [Arguments("")]
+    [Arguments("      serviceAccountName: default\n")]
+    [Arguments("      serviceAccountName: cattle\n")]
+    [Arguments("      serviceAccount: cattle\n")]
+    [Arguments("      serviceAccountName: communication-operator\n")]
+    public async Task APodOutsideTheReleaseNamespace_IsRefused(string podSpecLines)
+    {
+        var manifest = Join(Account("cattle"), Account(OperatorAccount),
+            DeploymentIn("  namespace: cattle-system\n", podSpecLines));
+
+        var violations = Judge(manifest);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains("Deployment/app");
+        await Assert.That(violations[0]).Contains("outside the release namespace");
+    }
+
+    [Test]
+    [Arguments("  namespace: [cattle-system]\n")]
+    [Arguments("  namespace: {name: cattle-system}\n")]
+    public async Task ANamespaceThatIsNoText_CountsAsAnotherNamespace(string namespaceLine)
+    {
+        var violations = Judge(DeploymentIn(namespaceLine, "      serviceAccountName: default\n"));
+
+        await Assert.That(violations.Any(violation => violation.Contains("outside the release namespace") ||
+                                                       violation.Contains("cannot be read"))).IsTrue();
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("  namespace: octo\n")]
+    [Arguments("  namespace: \"\"\n")]
+    public async Task APodInTheReleaseNamespace_KeepsTheAccountRule(string namespaceLine)
+    {
+        await Assert.That(Judge(DeploymentIn(namespaceLine, "      serviceAccountName: default\n"))).IsEmpty();
+        await Assert.That(Judge(DeploymentIn(namespaceLine, $"      serviceAccountName: {OperatorAccount}\n")).Count)
+            .IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AnItemOfAListOutsideTheReleaseNamespace_IsRefused()
+    {
+        var list = "apiVersion: v1\nkind: List\nitems:\n" +
+                   "  - apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: app\n" +
+                   "      namespace: kube-system\n    spec:\n      template:\n        spec:\n" +
+                   "          containers:\n            - name: app\n";
+
+        var violations = Judge(list);
+
+        await Assert.That(violations.Count).IsEqualTo(1);
+        await Assert.That(violations[0]).Contains("outside the release namespace");
+    }
 }

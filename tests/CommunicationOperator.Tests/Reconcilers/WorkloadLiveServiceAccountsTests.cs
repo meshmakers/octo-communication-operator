@@ -105,4 +105,23 @@ internal class WorkloadLiveServiceAccountsTests
     public async Task AnExplicitAccountOrAnAcceptedLiveOne_Passes(string podSpecLines, string? liveAccount) =>
         await Assert.That(await Violations(Workload("Deployment", podSpecLines) + OwnAccount, "Deployment", liveAccount))
             .IsEmpty();
+
+    /// <summary>The live read looks in the release namespace only; an object elsewhere is left to the rendered check.</summary>
+    [Test]
+    public async Task AnObjectOutsideTheReleaseNamespace_IsNotReadLive()
+    {
+        var read = false;
+        var manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n  namespace: cattle-system\n" +
+                       "spec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: app:1\n";
+
+        var violations = await WorkloadLiveServiceAccounts.ViolationsAsync(new HelmRenderedRelease("1.0.0", manifest, []),
+            Namespace, (_, _, _, _) =>
+            {
+                read = true;
+                return Task.FromResult<string?>("former-account");
+            }, CancellationToken.None);
+
+        await Assert.That(violations).IsEmpty();
+        await Assert.That(read).IsFalse();
+    }
 }

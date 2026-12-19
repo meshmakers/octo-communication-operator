@@ -591,6 +591,7 @@ and with the accounts of the other releases.
 | a Secret of `type: kubernetes.io/service-account-token` | its `kubernetes.io/service-account.name` is a ServiceAccount the release manifest renders, in the release namespace | any other account (`default` included), no account, another namespace |
 | a `Deployment`, `StatefulSet` or `ReplicaSet` without a `serviceAccountName` | its live object names no account, `default`, or a ServiceAccount the release manifest renders | its live object names any other account |
 | a ServiceAccount in a hook | never | always: helm deletes and recreates an existing object of a hook's name |
+| a pod spec, or one of the two keys, in an object with a `metadata.namespace` other than the release namespace (a namespace that is no text counts as another one) | never | always, whatever account it names or leaves out: the rendered accounts and `default` are those of the release namespace, and the namespace rule of the allow-list only warns in `Audit`; the live object of such an object is not read |
 
 A ServiceAccount counts as rendered under the same conditions as a Secret above: `apiVersion: v1`, in the release
 namespace, a document or an item of a `List` kind, no `items` key. The pod specs are the ones the Secret check finds, on
