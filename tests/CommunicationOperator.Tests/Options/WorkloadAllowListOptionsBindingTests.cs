@@ -92,4 +92,39 @@ internal class WorkloadAllowListOptionsBindingTests
             .Throws<Exception>()
             .WithMessageContaining("WorkloadAllowList:Mode");
     }
+
+    [Test]
+    public async Task TenantImages_Bind()
+    {
+        var options = Resolve(new Dictionary<string, string?>
+        {
+            ["WorkloadAllowList:ClusterSecretTenantImages:0:TenantId"] = "fda-seen",
+            ["WorkloadAllowList:ClusterSecretTenantImages:0:Repository"] = "meshmakers/fda-seen-adapter",
+        });
+
+        await Assert.That(options.ClusterSecretTenantImages.Count).IsEqualTo(1);
+        await Assert.That(options.ClusterSecretTenantImages[0].TenantId).IsEqualTo("fda-seen");
+        await Assert.That(options.ClusterSecretTenantImages[0].Repository).IsEqualTo("meshmakers/fda-seen-adapter");
+    }
+
+    [Test]
+    [Arguments("fda-seen", "docker.io/meshmakers/fda-seen-adapter")]
+    [Arguments("fda-seen", "localhost:5000/meshmakers/fda-seen-adapter")]
+    [Arguments("fda-seen", "fda-seen-adapter")]
+    [Arguments("fda-seen", "meshmakers/fda-seen-adapter:latest")]
+    [Arguments("fda-seen", "meshmakers/fda-seen-adapter@sha256:0123")]
+    [Arguments("fda-seen", "Meshmakers/Fda-Seen-Adapter")]
+    [Arguments("fda-seen", "")]
+    [Arguments("", "meshmakers/fda-seen-adapter")]
+    [Arguments("*", "meshmakers/fda-seen-adapter")]
+    public async Task InvalidTenantImage_StopsTheStart(string tenantId, string repository)
+    {
+        await Assert.That(() => Resolve(new Dictionary<string, string?>
+            {
+                ["WorkloadAllowList:ClusterSecretTenantImages:0:TenantId"] = tenantId,
+                ["WorkloadAllowList:ClusterSecretTenantImages:0:Repository"] = repository,
+            }))
+            .Throws<Exception>()
+            .WithMessageContaining("WorkloadAllowList:ClusterSecretTenantImages");
+    }
 }

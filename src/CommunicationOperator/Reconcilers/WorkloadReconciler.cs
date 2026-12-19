@@ -83,6 +83,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     private readonly OperatorOptions _options;
     private readonly IOptionsMonitor<WorkloadAllowListOptions> _allowList;
     private readonly ILogger<WorkloadReconciler> _logger;
+    private readonly OperatorSecretCleanup _secretCleanup;
 
     // Tracks the cancellation source of every in-flight DeployAsync so that
     // a concurrent UndeployAsync for the same release can abort the running
@@ -147,6 +148,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         _options = options.Value;
         _allowList = allowList;
         _logger = logger;
+        _secretCleanup = new OperatorSecretCleanup(gateway, logger);
     }
 
     /// <summary>
@@ -289,7 +291,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         CancellationToken cancellationToken)
     {
         var ns = ResolveNamespace(workload.WorkloadType);
-        var secretName = SecretName(release);
+        var usesRandomSecretName = GetsClusterSecrets(workload);
+        var secretName = usesRandomSecretName ? OperatorSecretName.NewRandom(release) : SecretName(release);
 
         _logger.LogInformation(
             "Deploying workload: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}' (rtId {WorkloadRtId}), chart '{ChartName}:{ChartVersion}', release '{Release}' in namespace '{Namespace}'",
@@ -339,11 +342,16 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             ApplyAllowList(WorkloadAllowList.RepositoryViolations(workload.RepositoryUrl, allowList), allowList,
                 workload, release);
 
+            // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
+            // before its secrets are appended.
+            RefuseDeniedTenantValueKeys(
+                WorkloadTenantValueKeys.Violations(workload, allowList.ClusterSecretTenantImages), workload, release);
+
             // 0. If the workload opts in, append secret-flagged overrides for
             //    the cluster-internal credentials the operator knows about.
             //    The resulting overrides flow through the normal secret-flagged
-            //    path: materialized into {release}-octo-secrets, referenced from
-            //    the chart via valueFrom secretKeyRef.
+            //    path: materialized into this deploy's operator Secret, referenced
+            //    from the chart via valueFrom secretKeyRef.
             workload = workload with
             {
                 Values = AppendClusterSecrets(workload.Values, workload.ReceivesClusterSecrets,
@@ -548,6 +556,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         WorkloadContextValuesBuilder.ClusterMcpServerAllowList(_options),
                         WorkloadContextValuesBuilder.McpServerAllowListRule(workload.ChartName)), workload, release);
 
+                // Every workload shares its namespace with the platform's Secrets and the other releases' operator
+                // Secrets, so a pod may reference only what its own release renders and its own operator Secret.
+                RefuseForeignSecretReferences(WorkloadSecretReferences.Violations(rendered, release, secretName, ns), workload, release);
+
                 // Rule 3: the real install uses exactly the chart version the dry run rendered and the check saw -
                 // for an unpinned deploy ("newest in the repository") and for a version range (`^1.0`) alike, so a
                 // `helm repo update` of a concurrent deploy in between cannot bring in a version nobody checked.
@@ -558,8 +570,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 // Materialize / refresh the operator-owned secret. We replace it every deploy so a value rotation
                 // propagates without manual intervention. When no secret-flagged overrides exist, ensure any
-                // leftover secret from a previous deploy is removed.
-                await ReconcileSecretAsync(ns, secretName, workload, ownerReference, deployToken);
+                // leftover secret from a previous deploy is removed. Cluster secrets go into a Secret of a new
+                // name instead, because the installed release, which nobody judged, can name the fixed one.
+                var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release,
+                    new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
+                    secretName, deployToken);
+                await ReconcileSecretAsync(ns, release, secretName, workload, ownerReference, deployToken);
 
                 // Start the live watcher BEFORE the real install begins. The
                 // watcher polls the cluster every few seconds and pushes any
@@ -584,12 +600,26 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     var skipCrds = allowList.Mode != WorkloadAllowListMode.Audit &&
                                    !WorkloadAllowList.IsClusterScopedAllowed(workload.RepositoryUrl, workload.ChartName,
                                        allowList);
-                    await _helm.UpgradeInstallAsync(release, chartRef,
-                        chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
-                        skipCrds);
+                    try
+                    {
+                        await _helm.UpgradeInstallAsync(release, chartRef,
+                            chartVersion, ns, valuesFiles, setValues, DeployStampPrefix + fingerprint, deployToken,
+                            skipCrds);
+                    }
+                    catch (HelmException) when (usesRandomSecretName)
+                    {
+                        await _secretCleanup.RemoveFailedAsync(ns, release,
+                            new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId), secretName);
+                        throw;
+                    }
+
                     // Only after the install: the Deployments the reference is written to are
                     // created by helm, so there is nothing to stamp before this point.
                     await ApplyDeploymentSiteOwnerReferenceAsync(release, ns, ownerReference, deployToken);
+                    // Until here a rollback needs them.
+                    await _secretCleanup.RemoveAsync(ns, release, earlierSecretNames,
+                        $"Release '{release}' is deployed, but an earlier operator Secret of it could not be removed; " +
+                        "deploy the workload again", deployToken);
                 }
                 catch (HelmException ex) when (HelmFieldOwnershipConflict.IsFieldOwnershipConflict(ex.StdErr))
                 {
@@ -624,7 +654,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     string diagnostics;
                     try
                     {
-                        diagnostics = await _diagnostics.CollectAsync(ns, release, deployStartedUtc, diagCts.Token);
+                        diagnostics = OperatorSecretName.Redact(
+                            await _diagnostics.CollectAsync(ns, release, deployStartedUtc, diagCts.Token));
                     }
                     catch (Exception diagEx)
                     {
@@ -706,6 +737,60 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             $"version that reads {boundPath}, or raise the workload's own mode.");
     }
 
+    /// <summary>
+    /// Refuses the deploy of a workload with cluster secrets whose own values set a key outside
+    /// <see cref="WorkloadTenantValueKeys.AllowedKeys"/>, naming every refused key (never a value).
+    /// </summary>
+    private void RefuseDeniedTenantValueKeys(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        const int shownViolationCount = 10;
+        var violationText = string.Join("; ", violations.Take(shownViolationCount));
+        if (violations.Count > shownViolationCount)
+        {
+            violationText += $"; and {violations.Count - shownViolationCount} more";
+        }
+
+        _logger.LogError(
+            "Workload value keys: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') receives cluster secrets and was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadValuesRefusedException(
+            $"Workload value keys refused the deploy of '{workload.WorkloadName}': {violationText}. A workload that " +
+            "receives cluster secrets may set only " +
+            string.Join(", ", WorkloadTenantValueKeys.AllowedKeys) +
+            " in its own values, and image.repository and image.tag only where the cluster lists the repository for " +
+            "its tenant (WorkloadAllowList:ClusterSecretTenantImages).");
+    }
+
+    private void RefuseForeignSecretReferences(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
+        string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        const int shownViolationCount = 10;
+        var violationText = string.Join("; ", violations.Take(shownViolationCount));
+        if (violations.Count > shownViolationCount)
+        {
+            violationText += $"; and {violations.Count - shownViolationCount} more";
+        }
+
+        violationText = OperatorSecretName.Redact(violationText);
+        _logger.LogError(
+            "Workload Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadSecretReferenceException(
+            $"Workload Secret references refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may " +
+            "reference only the Secrets its release renders and its own operator Secret.");
+    }
+
     private void RefuseUnprovenMcpServerAllowList(IReadOnlyList<string> violations, WorkloadDeployedDto workload,
         string release)
     {
@@ -738,7 +823,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             return;
         }
 
-        var text = string.Join("; ", violations.Take(10));
+        var text = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
         _logger.LogError(
             "Agent host Secret references: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') refused - {Violations}",
             workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, text);
@@ -1192,7 +1277,6 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     {
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
         var ns = ResolveNamespace(workload.WorkloadType);
-        var secretName = SecretName(release);
 
         _logger.LogInformation(
             "Undeploying workload: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}, workload '{WorkloadName}' (rtId {WorkloadRtId}), release '{Release}'",
@@ -1231,10 +1315,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         await _helm.UninstallAsync(release, ns, cancellationToken);
 
-        if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
-        {
-            await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
-        }
+        var secretNames = await _secretCleanup.FindEarlierAsync(ns, release,
+            new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
+            currentSecretName: null, cancellationToken);
+        await _secretCleanup.RemoveAsync(ns, release, secretNames,
+            $"Release '{release}' is uninstalled, but an operator Secret of it could not be removed", cancellationToken);
     }
 
     public async Task<int> ScaleAsync(ScaleWorkloadDto workload, CancellationToken cancellationToken)
@@ -1258,16 +1343,41 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         return patched;
     }
 
-    private async Task ReconcileSecretAsync(string ns, string secretName, WorkloadDeployedDto workload,
+    private async Task ReconcileSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
+        V1OwnerReference? ownerReference, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WriteSecretAsync(ns, release, secretName, workload, ownerReference, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or WorkloadSecretReferenceException))
+        {
+            throw OperatorSecretCleanup.Redacted($"The operator Secret of release '{release}' could not be written", ex);
+        }
+    }
+
+    private async Task WriteSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
         V1OwnerReference? ownerReference, CancellationToken cancellationToken)
     {
         var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
+        var owner = new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId);
+
+        var existingSecret = await _gateway.ReadSecretAsync(ns, secretName, cancellationToken);
+        if (existingSecret is not null && !owner.Owns(existingSecret.Metadata))
+        {
+            _logger.LogError(
+                "Secret '{Secret}' in namespace '{Namespace}' is not the operator Secret of workload '{WorkloadName}' (rtId {WorkloadRtId}); deploy refused",
+                secretName, ns, workload.WorkloadName, workload.WorkloadRtId);
+            throw new WorkloadSecretReferenceException(
+                $"Secret '{secretName}' in namespace '{ns}' is not the operator Secret of '{workload.WorkloadName}'; " +
+                "the operator neither replaces nor deletes it.");
+        }
 
         if (secretEntries.Length == 0)
         {
-            if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
+            if (existingSecret is not null)
             {
-                _logger.LogInformation("No secret values for release '{Secret}'; removing stale secret", secretName);
+                _logger.LogInformation("No secret values for release '{Release}'; removing stale secret", release);
                 await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
             }
             return;
@@ -1275,7 +1385,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         // Always replace: simplest path that handles add / update / remove
         // of individual keys without per-key diffing.
-        if (await _gateway.SecretExistsAsync(ns, secretName, cancellationToken))
+        if (existingSecret is not null)
         {
             await _gateway.DeleteSecretAsync(ns, secretName, cancellationToken);
         }
@@ -1292,12 +1402,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             {
                 Name = secretName,
                 NamespaceProperty = ns,
-                Labels = new Dictionary<string, string>
+                Labels = new Dictionary<string, string>(owner.Labels)
                 {
-                    ["octo-mesh.meshmakers.io/tenant"] = SanitizeLabelValue(workload.TenantId),
                     ["octo-mesh.meshmakers.io/deployment-site-rt-id"] = workload.DeploymentSiteRtId,
-                    ["octo-mesh.meshmakers.io/workload-rt-id"] = workload.WorkloadRtId,
-                    ["octo-mesh.meshmakers.io/managed-by"] = "communication-operator",
                 },
                 Annotations = new Dictionary<string, string>
                 {
@@ -1311,10 +1418,26 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             Data = data,
         };
 
-        _logger.LogInformation("Creating secret '{Secret}' in namespace '{Namespace}' with {Count} entries",
-            secretName, ns, data.Count);
+        _logger.LogInformation(
+            "Creating the operator Secret of release '{Release}' in namespace '{Namespace}' with {Count} entries",
+            release, ns, data.Count);
         await _gateway.CreateSecretAsync(ns, secret, cancellationToken);
     }
+
+    /// <summary>
+    /// Whether the operator gives a workload of this kind any secret of its own. The one rule for both
+    /// <see cref="AppendClusterSecrets"/> and <see cref="WorkloadTenantValueKeys"/>: with
+    /// <c>ReceivesClusterSecrets</c> set, a kind that may receive one is judged by its value keys; a new kind may.
+    /// </summary>
+    internal static bool MayReceiveOperatorSecrets(WorkloadTypeDto workloadType) =>
+        workloadType != WorkloadTypeDto.AgentHost;
+
+    /// <summary>
+    /// Whether the deploy hands out cluster secrets: then the workload's own values are judged and its operator Secret
+    /// takes a new random name.
+    /// </summary>
+    internal static bool GetsClusterSecrets(WorkloadDeployedDto workload) =>
+        workload.ReceivesClusterSecrets && MayReceiveOperatorSecrets(workload.WorkloadType);
 
     /// <summary>
     /// Returns the workload's existing overrides plus any cluster-credential
@@ -1345,7 +1468,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         // authority) and nothing else of the operator's: no broker password (it does not use the command bus), no
         // data-store credentials and no key ring whatever ReceivesClusterSecrets says, no licence or RUM token. The
         // controller forces the flag off as well; either gate alone is one edit away from a leak.
-        if (workloadType == WorkloadTypeDto.AgentHost)
+        if (!MayReceiveOperatorSecrets(workloadType))
         {
             if (string.IsNullOrEmpty(options.RootCaCertificate))
             {
@@ -1612,7 +1735,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// SECRET attribute key ring (AB#5536). Same gate as the data-store credentials: a workload
     /// that opts into <c>ReceivesClusterSecrets</c> runs the runtime engine against the cluster's
     /// MongoDB and therefore reads and writes SECRET attribute values, which need the ring. The
-    /// keys are secret-flagged (they land in <c>{release}-octo-secrets</c>); the active key id is
+    /// keys are secret-flagged (they land in the operator Secret); the active key id is
     /// not a secret and renders as a plain value. Keys are emitted in ordinal kid order so the
     /// rendered values file — and with it the helm release — is stable across reconciles.
     /// </summary>
@@ -1654,7 +1777,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     internal static string ReleaseName(string tenantId, string workloadRtId) =>
         K8sNaming.DnsName(K8sNaming.DefaultDnsNameMaxLength, tenantId, workloadRtId);
 
-    internal static string SecretName(string release) => $"{release}-octo-secrets";
+    internal static string SecretName(string release) => OperatorSecretName.Fixed(release);
 
     /// <summary>
     /// Coerces an arbitrary string into a valid Kubernetes label value.

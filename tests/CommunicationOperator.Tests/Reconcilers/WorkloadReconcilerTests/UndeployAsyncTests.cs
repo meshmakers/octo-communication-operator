@@ -31,8 +31,8 @@ internal class UndeployAsyncTests : WorkloadReconcilerTestsBase
     [Test]
     public async Task UndeployAsync_SecretExists_DeletesIt()
     {
-        Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(true);
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret());
 
         await Reconciler.UndeployAsync(BaseDto(), CancellationToken.None);
 
@@ -41,10 +41,22 @@ internal class UndeployAsyncTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    public async Task UndeployAsync_ASecretOfItsNameThatIsNotItsOperatorSecret_IsLeftAlone()
+    {
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(OperatorSecret("65d5c447b420da3fb12381ff"));
+
+        await Reconciler.UndeployAsync(BaseDto(), CancellationToken.None);
+
+        await Gateway.DidNotReceiveWithAnyArgs()
+            .DeleteSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task UndeployAsync_SecretDoesNotExist_NoDeleteAttempted()
     {
-        Gateway.SecretExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(false);
+        Gateway.ReadSecretAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((k8s.Models.V1Secret?)null);
 
         await Reconciler.UndeployAsync(BaseDto(), CancellationToken.None);
 

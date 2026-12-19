@@ -17,7 +17,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     </list>
 ///     In each of them every <c>name</c> and <c>secretName</c> present must be allowed, whichever key the kubelet reads.
 ///     Allowed are the operator-owned <c>{release}-octo-secrets</c> and the Secrets the chart renders itself in this
-///     release whose name is the release name or starts with <c>{release}-</c>. A reference without a name, a release
+///     release whose name is the release name or starts with <c>{release}-</c>; a Secret only a hook renders passes here
+///     but not in the check of every workload that follows (<see cref="WorkloadSecretReferences" />). A reference without a name, a release
 ///     that cannot be read as YAML and a missing rendered release are refused too, and so is a rendered document the
 ///     Kubernetes decoder reads differently than YAMLDotNet (a merge key <c>&lt;&lt;</c> or <c>!!merge</c> tag, another
 ///     explicit tag, a tagged key, a key text twice in one mapping), which could hide a name. Messages carry object kinds, object
