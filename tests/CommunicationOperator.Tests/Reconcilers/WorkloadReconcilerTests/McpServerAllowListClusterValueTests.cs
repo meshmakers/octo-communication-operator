@@ -54,7 +54,7 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyDictionary<string, string>>(setValues => expected == null
                 ? !setValues.ContainsKey(AllowListPath)
                 : setValues.ContainsKey(AllowListPath) && setValues[AllowListPath] == expected),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
 
     [Test]
     [Arguments(null, "")]
@@ -245,6 +245,23 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
         Options.McpServerAllowList = "https://mcp.example.test";
         InstalledChartIs(InstalledOldChart);
         DryRunOf(InstalledOldChart, AdapterRelease(InstalledOldChart, null));
+        DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
+        var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = true };
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), NewestChart,
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+    }
+
+    [Test]
+    public async Task Reconciliation_UnpinnedAdapterOnAnUnreadableInstalledChart_DeploysTheNewestChart()
+    {
+        Options.McpServerAllowList = "https://mcp.example.test";
+        var unreadableRelease = AdapterRelease(InstalledOldChart, "https://mcp.example.test");
+        InstalledChartIs(InstalledOldChart);
+        DryRunOf(InstalledOldChart, unreadableRelease with { Manifest = unreadableRelease.Manifest + "---\na: &x b\n" });
         DryRunOf(string.Empty, AdapterRelease(NewestChart, "https://mcp.example.test"));
         var dto = AdapterDto() with { ChartVersion = string.Empty, IsReconciliation = true };
 

@@ -6,6 +6,20 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Common;
 internal sealed class CapturingLogger<T> : ILogger<T>
 {
     private readonly List<(LogLevel Level, string Message)> _entries = [];
+    private readonly List<(LogLevel Level, string Text)> _textsWithExceptions = [];
+    private readonly List<(LogLevel Level, IReadOnlyDictionary<string, object?> Properties)> _properties = [];
+
+    /// <summary>The named values of every entry, as a structured log sink receives them.</summary>
+    public IReadOnlyList<(LogLevel Level, IReadOnlyDictionary<string, object?> Properties)> PropertyEntries
+    {
+        get
+        {
+            lock (_entries)
+            {
+                return _properties.ToList();
+            }
+        }
+    }
 
     public IReadOnlyList<(LogLevel Level, string Message)> Entries
     {
@@ -14,6 +28,18 @@ internal sealed class CapturingLogger<T> : ILogger<T>
             lock (_entries)
             {
                 return _entries.ToList();
+            }
+        }
+    }
+
+    /// <summary>Every entry as a log sink writes it: the message and, below it, the exception.</summary>
+    public IReadOnlyList<(LogLevel Level, string Text)> TextsWithExceptions
+    {
+        get
+        {
+            lock (_entries)
+            {
+                return _textsWithExceptions.ToList();
             }
         }
     }
@@ -27,7 +53,11 @@ internal sealed class CapturingLogger<T> : ILogger<T>
     {
         lock (_entries)
         {
-            _entries.Add((logLevel, formatter(state, exception)));
+            var message = formatter(state, exception);
+            _entries.Add((logLevel, message));
+            _textsWithExceptions.Add((logLevel, $"{message}\n{exception}"));
+            var namedValues = state as IEnumerable<KeyValuePair<string, object?>> ?? [];
+            _properties.Add((logLevel, namedValues.ToDictionary(pair => pair.Key, pair => pair.Value)));
         }
     }
 }

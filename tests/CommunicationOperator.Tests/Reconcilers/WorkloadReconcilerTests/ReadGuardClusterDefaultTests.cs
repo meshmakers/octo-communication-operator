@@ -55,7 +55,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyDictionary<string, string>>(set => expected == null
                 ? !set.ContainsKey(BoundPath)
                 : set.ContainsKey(BoundPath) && set[BoundPath] == expected),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
 
     // ---- AC1 / AC2: projection as the lowest layer -------------------------------------------------------------
 
@@ -157,7 +157,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Do<IReadOnlyList<string>>(files => contents.AddRange(files.Select(File.ReadAllText))),
                 Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(Task.CompletedTask);
         var dto = AdapterDto(overrides: new[]
         {
@@ -230,7 +230,7 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Do<IReadOnlyList<string>>(files => contents.AddRange(files.Select(File.ReadAllText))),
                 Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(Task.CompletedTask);
         var dto = AdapterDto(chart, new[]
         {

@@ -133,7 +133,7 @@ The **operator does not need the key** — values arrive already decrypted over 
 For every `ValueOverride { IsSecret: true }`:
 
 1. Controller already decrypted the value just before sending it via SignalR.
-2. Operator collects all secret overrides into a single Kubernetes `Secret` named `{releaseName}-octo-secrets` (with `ReceivesClusterSecrets` a new random name per deploy, see [reconcilers.md](reconcilers.md#operator-secret-of-a-workload-with-cluster-secrets)).
+2. Operator collects all secret overrides into a single Kubernetes `Secret` named `{releaseName}-octo-secrets` (for a [workload that gets cluster secrets](reconcilers.md#value-keys-of-a-workload-with-cluster-secrets) a new random name per deploy, see [reconcilers.md](reconcilers.md#operator-secret-of-a-workload-with-cluster-secrets)).
 3. Operator rewrites the Helm value at `Path` to a placeholder that the chart resolves via `secretKeyRef` — convention: the chart's value at `Path` must accept either an inline string or `{ valueFrom: { secretKeyRef: { name, key } } }`.
 
 This shifts a small contract requirement onto every chart we deploy: secret-bearing values must be `valueFrom`-aware. Acceptable, because the application charts we deploy are our own.

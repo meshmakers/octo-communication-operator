@@ -173,7 +173,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         await Helm.Received(1).UpgradeInstallAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -192,7 +192,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Helm.UpgradeInstallAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>());
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
         });
     }
 
@@ -219,7 +219,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         Helm.UpgradeInstallAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .ThrowsAsync(new HelmException("upgrade --install rel",
                 1, string.Empty, "Error: release failed, context deadline exceeded"));
 
@@ -237,7 +237,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         Helm.UpgradeInstallAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .ThrowsAsync(new HelmException("upgrade --install rel",
                 1, string.Empty, "Error: context deadline exceeded"));
         Diagnostics.CollectAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
@@ -257,7 +257,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         Helm.UpgradeInstallAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .ThrowsAsync(new HelmException("upgrade --install rel",
                 1, string.Empty, "Error: context deadline exceeded"));
         // Default collector returns empty string — no enrichment.
@@ -296,12 +296,12 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         var expectedRelease = WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId);
         await Helm.Received(1).UpgradeInstallAsync(
             Arg.Is<string>(r => r == expectedRelease),
-            Arg.Is<string>(c => c.EndsWith("/voest-app")),
+            Arg.Is<string>(chart => chart.EndsWith("/voest-app-1.2.3.tgz")),
             Arg.Is<string>(v => v == "1.2.3"),
             Arg.Is<string>(n => n == DeploymentSiteNamespace),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -320,7 +320,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Is<IReadOnlyList<string>>(files => files.Count == 3),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -337,7 +337,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyList<string>>(files =>
                 files.Count == 1 && files[0].EndsWith("values-context.yaml")),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -355,7 +355,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Is<IReadOnlyList<string>>(files => files.Count == 1),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -380,7 +380,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 && files[1].EndsWith("values-base.yaml")
                 && files[2].EndsWith("values-overrides.yaml")),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -394,7 +394,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Do<IReadOnlyList<string>>(files => contents.AddRange(files.Select(File.ReadAllText))),
                 Arg.Any<IReadOnlyDictionary<string, string>>(),
-                Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(Task.CompletedTask);
 
         var dto = BaseDto(new[]
@@ -433,7 +433,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("replicaCount") && set["replicaCount"] == "0"),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -475,7 +475,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == clusterMode),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     private void RenderAdapterWithMode(string? mode) =>
@@ -534,7 +534,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         await Helm.Received(1).UpgradeInstallAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -548,7 +548,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         await Helm.Received(1).UpgradeInstallAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -566,7 +566,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("dataPermissions.minimumWriteMode") && set["dataPermissions.minimumWriteMode"] == "AuditOnly"),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -580,7 +580,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumWriteMode")),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     // AB#10577: the mode of the per-type writer sets follows the default writer mode's lower bound, but only while the
@@ -632,7 +632,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("dataPermissions.minimumTypeRolesMode") &&
                 set["dataPermissions.minimumTypeRolesMode"] == clusterMode),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -648,7 +648,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -714,7 +714,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -744,7 +744,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Is<IReadOnlyDictionary<string, string>>(set =>
                 set.ContainsKey("dataPermissions.minimumTypeRolesMode") &&
                 set["dataPermissions.minimumTypeRolesMode"] == "Enforce"),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -759,7 +759,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
         await Helm.Received(1).UpgradeInstallAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -774,7 +774,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("dataPermissions.minimumTypeRolesMode")),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -795,7 +795,7 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyList<string>>(),
             Arg.Is<IReadOnlyDictionary<string, string>>(set => !set.ContainsKey("replicaCount")),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
     [Test]
@@ -816,6 +816,6 @@ internal class DeployAsyncTests : WorkloadReconcilerTestsBase
                 && files[0].EndsWith("values-context.yaml")
                 && files[1].EndsWith("values-base.yaml")),
             Arg.Any<IReadOnlyDictionary<string, string>>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 }

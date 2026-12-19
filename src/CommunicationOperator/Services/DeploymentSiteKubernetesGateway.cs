@@ -153,6 +153,50 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
         return patched;
     }
 
+    public async Task<string?> GetPodTemplateServiceAccountAsync(string @namespace, string kind, string name,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var podTemplate = kind switch
+            {
+                "Deployment" => (await _kubernetesClient.AppsV1.ReadNamespacedDeploymentAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                "StatefulSet" => (await _kubernetesClient.AppsV1.ReadNamespacedStatefulSetAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                "ReplicaSet" => (await _kubernetesClient.AppsV1.ReadNamespacedReplicaSetAsync(name, @namespace,
+                    cancellationToken: cancellationToken)).Spec?.Template,
+                _ => null,
+            };
+            var accountName = podTemplate?.Spec?.ServiceAccountName;
+            return string.IsNullOrEmpty(accountName) ? podTemplate?.Spec?.ServiceAccount : accountName;
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetOwnServiceAccountAsync(CancellationToken cancellationToken = default)
+    {
+        const string serviceAccountPrefix = "system:serviceaccount:";
+        var question = new V1SelfSubjectReview
+        {
+            ApiVersion = "authentication.k8s.io/v1",
+            Kind = "SelfSubjectReview",
+        };
+        var review = await _kubernetesClient.AuthenticationV1.CreateSelfSubjectReviewAsync(question,
+            cancellationToken: cancellationToken);
+        var userName = review.Status?.UserInfo?.Username;
+        if (userName?.StartsWith(serviceAccountPrefix, StringComparison.Ordinal) != true)
+        {
+            return null;
+        }
+
+        var namespaceAndAccount = userName[serviceAccountPrefix.Length..].Split(':');
+        return namespaceAndAccount.Length == 2 ? namespaceAndAccount[1] : null;
+    }
+
     public async Task<IReadOnlyList<int>> GetDeploymentReplicasByInstanceAsync(string @namespace, string instance,
         CancellationToken cancellationToken = default)
     {

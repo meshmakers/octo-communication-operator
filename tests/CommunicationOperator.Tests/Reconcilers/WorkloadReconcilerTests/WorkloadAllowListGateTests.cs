@@ -106,7 +106,7 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
 
         await Helm.Received(1).UpgradeInstallAsync(Arg.Any<string>(), Arg.Any<string>(), "1.2.3", DeploymentSiteNamespace,
             Arg.Any<IReadOnlyList<string>>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<string?>(),
-            Arg.Any<CancellationToken>(), false);
+            Arg.Any<CancellationToken>(), true);
         var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning &&
                                                  e.Message.StartsWith("Workload allow-list (Audit)", StringComparison.Ordinal) &&
                                                  e.Message.Contains("would be refused in Enforce", StringComparison.Ordinal))
@@ -117,12 +117,13 @@ internal class WorkloadAllowListGateTests : WorkloadReconcilerTestsBase
         await Assert.That(warnings.Any(w => w.Contains("p@ss"))).IsFalse();
     }
 
-    /// <summary>Abuse case 8b: an enforcing operator never installs crds/ directories (sub-charts included) of an unlisted chart.</summary>
+    /// <summary>Abuse case 8b: the operator never installs crds/ directories (sub-charts included) of an unlisted chart.</summary>
     [Test]
     [Arguments(WorkloadAllowListMode.Enforce, false, true)]
     [Arguments(WorkloadAllowListMode.Enforce, true, false)]
-    [Arguments(WorkloadAllowListMode.Audit, false, false)]
-    public async Task SkipCrds_OnlyWhenEnforcingForAnUnlistedChart(WorkloadAllowListMode mode, bool listed, bool skip)
+    [Arguments(WorkloadAllowListMode.Audit, false, true)]
+    [Arguments(WorkloadAllowListMode.Audit, true, false)]
+    public async Task SkipCrds_InEveryModeUnlessTheChartIsListed(WorkloadAllowListMode mode, bool listed, bool skip)
     {
         AllowList.Mode = mode;
         if (listed)
