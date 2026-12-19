@@ -376,6 +376,12 @@ form that key takes:
   a single line (a secret-flagged ValueOverride is not read; on any other key a secret-flagged ValueOverride is
   refused, except the maco-app key below). Charts render some of them unquoted at pod-spec level
   (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
+- **`ignoreCertificateValidation`, every chart** (AB#11233, the lkv DILOS adapter on test-2): only in `ValuesYaml`
+  and only as the plain, untagged YAML boolean `false`. It can only keep the certificate validation on. Every other
+  value (`true`, a quoted or `!!str` `"false"`, `False`, `no`, `off`, `0`, a list or map) is refused, and so is a
+  ValueOverride of the key whatever its value: overrides are written as quoted strings, and the chart's
+  `if .Values.ignoreCertificateValidation` reads the string `"false"` as true. Tests:
+  `IgnoreCertificateValidationValueKeyTests`.
 - **Map keys, with everything below them:** `resources`, `autoscaling`, `nodeSelector`, `tolerations`, `affinity`;
   every key and value below them is a single line of at most 256 characters.
 - **Adapter pool only:** `adapterPool.poolTenantId` and `adapterPool.poolRtId`, and only with the tenant id and the

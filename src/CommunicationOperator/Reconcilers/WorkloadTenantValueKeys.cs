@@ -30,6 +30,13 @@ public static class WorkloadTenantValueKeys
     private const string MacoChartName = "maco-app";
     private const string MacoClientSecretKey = "secrets.communicationClientSecret";
     private const string ImageRepositoryKey = "image.repository";
+
+    /// <summary>
+    ///     Allowed only in <c>ValuesYaml</c> and only as the plain YAML boolean <c>false</c>: it can only keep the
+    ///     certificate validation on. A ValueOverride is written as a quoted string, and the chart's
+    ///     <c>if .Values.ignoreCertificateValidation</c> reads the string <c>"false"</c> as true, so that form stays refused.
+    /// </summary>
+    private const string IgnoreCertificateValidationKey = "ignoreCertificateValidation";
     private const string ImageTagKey = "image.tag";
 
     /// <summary>The image keys a tenant may set only with a cluster entry for it.</summary>
@@ -114,6 +121,16 @@ public static class WorkloadTenantValueKeys
         var violations = new List<string>();
         foreach (var (keyPath, valueNode) in ValuesYamlLeaves(workload.ValuesYaml, scalarKeys, violations))
         {
+            if (keyPath == IgnoreCertificateValidationKey)
+            {
+                if (!IsPlainFalse(valueNode))
+                {
+                    violations.Add($"ValuesYaml value of key '{keyPath}' is not the plain boolean false");
+                }
+
+                continue;
+            }
+
             if (TenantImageKeys.Contains(keyPath))
             {
                 imageLeaves.Add(("ValuesYaml", keyPath, valueNode));
@@ -144,6 +161,13 @@ public static class WorkloadTenantValueKeys
                     violations.Add($"ValueOverride key '{keyPath}' is secret-flagged");
                 }
 
+                continue;
+            }
+
+            if (keyPath == IgnoreCertificateValidationKey)
+            {
+                violations.Add($"ValueOverride key '{keyPath}' (a ValueOverride is rendered as a string, which the " +
+                               "chart reads as true; set it to false in ValuesYaml)");
                 continue;
             }
 
@@ -195,6 +219,11 @@ public static class WorkloadTenantValueKeys
             }
         }
     }
+
+    /// <summary>The unquoted scalar <c>false</c> without a tag, which helm reads as the boolean false.</summary>
+    private static bool IsPlainFalse(YamlNode valueNode) =>
+        valueNode is YamlScalarNode { Style: ScalarStyle.Plain, Value: "false" } scalar &&
+        scalar.Tag.IsEmpty;
 
     private static string? ScalarValue(YamlNode valueNode) =>
         valueNode is YamlScalarNode { Value: { Length: > 0 } value } ? value : null;
@@ -421,7 +450,8 @@ public static class WorkloadTenantValueKeys
             }
 
             var keyPath = parentPath.Length == 0 ? key : $"{parentPath}.{key}";
-            var isScalarKey = scalarKeys.ContainsKey(keyPath) || TenantImageKeys.Contains(keyPath);
+            var isScalarKey = scalarKeys.ContainsKey(keyPath) || TenantImageKeys.Contains(keyPath) ||
+                              keyPath == IgnoreCertificateValidationKey;
             if (!isScalarKey && valueNode is YamlMappingNode childMapping && childMapping.Children.Count > 0)
             {
                 CollectLeaves(childMapping, keyPath, scalarKeys, leaves, violations);
