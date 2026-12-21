@@ -521,6 +521,27 @@ alone does not stop a release from naming another release's fixed Secret. Deploy
 once after the operator upgrade (a reconciliation is not enough), also one without `ReceivesClusterSecrets`: its fixed
 Secret still holds the broker password of the earlier operator. The deploy judges the value keys and removes that Secret.
 
+## Checksum of the Secret Values
+
+A chart restarts its pod on a changed secret value through an annotation over a checksum of the values (the generic
+`octo-mesh-app` chart: `checksum/secrets`). A pod annotation is readable by everyone who may read the pod, and a plain
+hash of a short secret can be guessed offline, so the operator never hands a chart a plain hash.
+
+- When a deploy has secret-flagged values, the operator passes `--set octoSecretsChecksum=<hex>`: HMAC-SHA256 over the
+  secret entries (ordered by path, each path and value length-prefixed), keyed with a random 32-byte salt
+  (`OperatorSecretChecksum`). `--set` beats every values file, so neither the ValuesYaml nor a ValueOverride pins it.
+  A deploy without secret values passes nothing.
+- The salt is kept in the annotation `octo-mesh.meshmakers.io/secrets-checksum-salt` of the release's operator Secret.
+  The next deploy reuses the salt of the workload's current operator Secret, else of an earlier one of the release
+  (a workload with cluster secrets gets a Secret of a new name each time); a Secret that is not the workload's
+  (`OperatorSecretOwner`) or a salt of another length is never reused. An unchanged set of values therefore keeps the
+  checksum and the pod is not restarted; a changed value gives a new checksum and a rollout.
+- The clear text stays in the operator Secret: the values files carry only `valueFrom.secretKeyRef`, `--set` only the
+  checksum, and no log line names a value.
+
+Tests: `SecretsChecksumTests` (checksum and salt, no plain hash, stable on redeploy, new on a changed value, foreign
+Secret, no clear text in values files, `--set` arguments or log lines).
+
 ## Secret References of Every Workload
 
 AB#11199. Every workload shares its namespace (`DeploymentSiteNamespace`, default `octo`) with the platform's Secrets

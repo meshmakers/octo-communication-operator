@@ -432,6 +432,21 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 var chartRef = $"{alias}/{workload.ChartName}";
                 var setValues = new Dictionary<string, string>();
 
+                // The checksum of the secret values for the chart's checksum/secrets annotation: a salted HMAC, never a
+                // plain hash (OperatorSecretChecksum). The salt of the workload's existing operator Secret is reused,
+                // so an unchanged set of values keeps the checksum and the pod is not restarted. --set, so neither the
+                // ValuesYaml nor a ValueOverride can pin it.
+                var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
+                string? checksumSalt = null;
+                if (secretEntries.Length > 0)
+                {
+                    checksumSalt = await FindChecksumSaltAsync(ns, release, secretName,
+                        new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId), deployToken)
+                        ?? OperatorSecretChecksum.NewSalt();
+                    setValues[OperatorSecretChecksum.ValuePath] =
+                        OperatorSecretChecksum.Compute(checksumSalt, secretEntries);
+                }
+
                 // AB#10093 (Odin's decision 6720715): a workload may raise the default writer mode of its engine, never
                 // lower it below the cluster's. --set beats every -f layer, so the workload's ValuesYaml and its
                 // ValueOverrides cannot change the bound; the chart runs the higher of the bound and
@@ -624,7 +639,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release,
                     new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
                     secretName, deployToken);
-                await ReconcileSecretAsync(ns, release, secretName, workload, ownerReference, deployToken);
+                await ReconcileSecretAsync(ns, release, secretName, workload, ownerReference, checksumSalt,
+                    deployToken);
 
                 // Start the live watcher BEFORE the real install begins. The
                 // watcher polls the cluster every few seconds and pushes any
@@ -1461,11 +1477,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     }
 
     private async Task ReconcileSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
-        V1OwnerReference? ownerReference, CancellationToken cancellationToken)
+        V1OwnerReference? ownerReference, string? checksumSalt, CancellationToken cancellationToken)
     {
         try
         {
-            await WriteSecretAsync(ns, release, secretName, workload, ownerReference, cancellationToken);
+            await WriteSecretAsync(ns, release, secretName, workload, ownerReference, checksumSalt, cancellationToken);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or WorkloadSecretReferenceException))
         {
@@ -1473,8 +1489,35 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
     }
 
+    /// <summary>
+    ///     The checksum salt of the workload's operator Secret: the current one, else an earlier one of the release
+    ///     (a deploy with cluster secrets writes a Secret of a new name every time). Null when none has one.
+    /// </summary>
+    private async Task<string?> FindChecksumSaltAsync(string ns, string release, string secretName,
+        OperatorSecretOwner owner, CancellationToken cancellationToken)
+    {
+        var salt = OperatorSecretChecksum.SaltOf(await _gateway.ReadSecretAsync(ns, secretName, cancellationToken),
+            owner);
+        if (salt is not null)
+        {
+            return salt;
+        }
+
+        foreach (var earlier in await _secretCleanup.FindEarlierAsync(ns, release, owner, secretName,
+                     cancellationToken) ?? [])
+        {
+            salt = OperatorSecretChecksum.SaltOf(await _gateway.ReadSecretAsync(ns, earlier, cancellationToken), owner);
+            if (salt is not null)
+            {
+                return salt;
+            }
+        }
+
+        return null;
+    }
+
     private async Task WriteSecretAsync(string ns, string release, string secretName, WorkloadDeployedDto workload,
-        V1OwnerReference? ownerReference, CancellationToken cancellationToken)
+        V1OwnerReference? ownerReference, string? checksumSalt, CancellationToken cancellationToken)
     {
         var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
         var owner = new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId);
@@ -1527,6 +1570,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 Annotations = new Dictionary<string, string>
                 {
                     ["octo-mesh.meshmakers.io/workload-name"] = workload.WorkloadName,
+                    [OperatorSecretChecksum.SaltAnnotation] = checksumSalt ?? OperatorSecretChecksum.NewSalt(),
                 },
                 // Null for every non-adapter-pool workload — those are undeployed through the controller
                 // cascade and have never needed a garbage-collection safety net (AB#4924).
