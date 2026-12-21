@@ -289,8 +289,9 @@ it ran during the first.
   [Checksum of the Secret Values](#checksum-of-the-secret-values)), so a changed secret value is still a different
   desired state. The fingerprint that decides joining a running deploy keys it with a salt that never leaves the
   operator process; the one stamped into the helm description uses the salt of the release's operator Secret. A
-  workload without secret values keeps its fingerprint across this change; one with secret values redeploys once
-  after the operator upgrade (its earlier stamp was computed differently).
+  workload without secret values and without a repository password keeps its fingerprint across this change; one with
+  secret values, or whose chart repository has a password, redeploys once after the operator upgrade (its earlier stamp
+  was computed differently).
 - **Same release, same fingerprint already running** → the second request *joins* it and shares its outcome (success or
   the same exception). No second helm process, no "already in progress" error.
 - **Same release, different fingerprint running** → waits for the running deploy, then deploys. Other releases are

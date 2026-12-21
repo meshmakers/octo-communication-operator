@@ -222,6 +222,24 @@ internal class SecretsChecksumTests : WorkloadReconcilerTestsBase
     }
 
     [Test]
+    public async Task Fingerprint_WithARepositoryPassword_ChangesOnceAndIgnoresThePassword()
+    {
+        // A workload without secret values but with a password-protected chart repository: the password no longer
+        // enters the hash, so its fingerprint differs from the earlier one (one redeploy after the operator upgrade)
+        // and no longer depends on the password.
+        var plain = App() with { Values = App().Values.Where(v => !v.IsSecret).ToArray() };
+        var withPassword = plain with { RepositoryPassword = "repo-password" };
+        var rotated = plain with { RepositoryPassword = "rotated-repo-password" };
+
+        var fingerprint = WorkloadReconciler.DesiredStateFingerprint(withPassword, Options, null);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(fingerprint).IsNotEqualTo(RawValueHash(withPassword));
+        await Assert.That(WorkloadReconciler.DesiredStateFingerprint(rotated, Options, null)).IsEqualTo(fingerprint);
+        await Assert.That(fingerprint).IsEqualTo(WorkloadReconciler.DesiredStateFingerprint(plain, Options, null));
+    }
+
+    [Test]
     public async Task HelmDescription_ChangesWithASecretValue()
     {
         await _reconciler.DeployAsync(App(), CancellationToken.None);
