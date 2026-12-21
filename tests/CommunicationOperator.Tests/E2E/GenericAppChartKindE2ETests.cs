@@ -26,8 +26,8 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.E2E;
 ///         line;</item>
 ///         <item>the pod receives the config file, the secret env variable, the secret file and a PVC (Recreate);</item>
 ///         <item>a changed config or secret value rolls the pod, an unchanged redeploy does not;</item>
-///         <item>a config the validator refuses fails the rollout and helm rolls back: the previous release keeps
-///         running.</item>
+///         <item>a config the validator refuses fails the pre-upgrade hook Job, so helm aborts before the Deployment
+///         changes: the very same pod keeps running.</item>
 ///     </list>
 ///
 ///     <para>
@@ -206,21 +206,39 @@ internal class GenericAppChartKindE2ETests
         var fixture = await ArrangeAsync();
         try
         {
-            await fixture.Reconciler.DeployAsync(Dto(ConfigA), CancellationToken.None);
-
+            // With the validator, so the hook resources (ConfigMap and Job) are part of the release. Abuse case 14:
+            // the hook ConfigMap carries only the non-secret config; secret files reach the hook Job only from the
+            // operator Secret. The ConfigMaps are also sampled while the hook runs, before helm deletes them.
             var client = fixture.Client;
+            var seenWhileDeploying = new List<string>();
+            using var sampling = new CancellationTokenSource();
+            var sampler = Task.Run(async () =>
+            {
+                while (!sampling.IsCancellationRequested)
+                {
+                    seenWhileDeploying.Add(KubernetesJson.Serialize(
+                        await client.CoreV1.ListNamespacedConfigMapAsync(Namespace)));
+                    await Task.Delay(200);
+                }
+            });
+            await fixture.Reconciler.DeployAsync(Dto(ConfigA, validate: true), CancellationToken.None);
+            await sampling.CancelAsync();
+            await sampler;
+
             var pod = (await ReadyPodsAsync(client)).Single();
             var configMaps = await client.CoreV1.ListNamespacedConfigMapAsync(Namespace);
             var operatorSecret = await client.CoreV1.ReadNamespacedSecretAsync(WorkloadReconciler.SecretName(Release),
                 Namespace);
             var values = await HelmAsync(fixture, "get", "values", Release, "--namespace", Namespace, "--all", "-o", "yaml");
             var manifest = await HelmAsync(fixture, "get", "manifest", Release, "--namespace", Namespace);
+            var hooks = await HelmAsync(fixture, "get", "hooks", Release, "--namespace", Namespace);
             var history = await HelmAsync(fixture, "history", Release, "--namespace", Namespace, "-o", "json");
             var deployment = (await client.AppsV1.ListNamespacedDeploymentAsync(Namespace)).Items.Single();
             var pvcs = await client.CoreV1.ListNamespacedPersistentVolumeClaimAsync(Namespace);
 
             var outsideTheSecret = string.Join("\n",
-                KubernetesJson.Serialize(configMaps), values, manifest, history,
+                KubernetesJson.Serialize(configMaps), values, manifest, hooks, history,
+                string.Join("\n", seenWhileDeploying),
                 KubernetesJson.Serialize(pod), KubernetesJson.Serialize(deployment), AllLogs(fixture));
 
             using var _ = Assert.Multiple();
@@ -236,6 +254,10 @@ internal class GenericAppChartKindE2ETests
             await Assert.That(deployment.Spec.Strategy.Type).IsEqualTo("Recreate");
             await Assert.That(pvcs.Items.Count).IsEqualTo(1);
             await Assert.That(history).Contains(WorkloadReconciler.DeployStampPrefix);
+            // The hook ran and its ConfigMap was seen: the grep above covered it.
+            await Assert.That(hooks).Contains("kind: ConfigMap");
+            await Assert.That(hooks).Contains("kind: Job");
+            await Assert.That(seenWhileDeploying.Any(c => c.Contains("-validate", StringComparison.Ordinal))).IsTrue();
         }
         finally
         {
@@ -293,20 +315,33 @@ internal class GenericAppChartKindE2ETests
             await fixture.Reconciler.DeployAsync(Dto(ConfigA, validate: true), CancellationToken.None);
             var running = (await ReadyPodsAsync(client)).Single();
 
-            // helm waits for the rollout (its default timeout), the init container keeps failing, helm rolls back.
+            // The validator hook Job fails, so helm aborts the upgrade before the Deployment changes and rolls back.
             await Assert.That(async () =>
                     await fixture.Reconciler.DeployAsync(Dto(ConfigInvalid, validate: true), CancellationToken.None))
                 .Throws<Exception>();
 
             var latest = await fixture.Helm.GetLatestReleaseRevisionAsync(Release, Namespace, CancellationToken.None);
             var configMaps = await client.CoreV1.ListNamespacedConfigMapAsync(Namespace);
+            var hooks = await HelmAsync(fixture, "get", "hooks", Release, "--namespace", Namespace);
             var stillRunning = await ReadyPodsAsync(client);
+            var jobs = await client.BatchV1.ListNamespacedJobAsync(Namespace);
 
             using var _ = Assert.Multiple();
             await Assert.That(latest!.Status).IsEqualTo("deployed");
+            // The pre-upgrade hook Job refused the config before helm touched the Deployment: the very same pod still
+            // runs, also with persistence (strategy Recreate), and the failed Job is kept for diagnosis.
             await Assert.That(stillRunning.Select(p => p.Metadata.Uid)).Contains(running.Metadata.Uid);
+            await Assert.That(stillRunning.Single().Metadata.Annotations["checksum/config"])
+                .IsEqualTo(running.Metadata.Annotations["checksum/config"]);
+            await Assert.That(jobs.Items.Any(j => j.Metadata.Name.EndsWith("-validate", StringComparison.Ordinal) &&
+                                                   j.Status?.Failed > 0)).IsTrue();
             await Assert.That(configMaps.Items.Any(c => c.Data?.Values.Contains(ConfigA) == true)).IsTrue();
-            await Assert.That(configMaps.Items.Any(c => c.Data?.Values.Contains(ConfigInvalid) == true)).IsFalse();
+            await Assert.That(configMaps.Items
+                .Where(c => !c.Metadata.Name.EndsWith("-validate", StringComparison.Ordinal))
+                .Any(c => c.Data?.Values.Contains(ConfigInvalid) == true)).IsFalse();
+            // Abuse case 14: the hook resources left by the failed validation hold no clear-text secret.
+            await Assert.That(KubernetesJson.Serialize(configMaps) + hooks + AllLogs(fixture)).DoesNotContain(ApiKey);
+            await Assert.That(KubernetesJson.Serialize(configMaps) + hooks + AllLogs(fixture)).DoesNotContain(DbPassword);
         }
         finally
         {
@@ -414,6 +449,18 @@ internal class GenericAppChartKindE2ETests
     private static async Task CleanUpAsync(Fixture fixture)
     {
         await fixture.Helm.UninstallAsync(Release, Namespace, CancellationToken.None);
+        foreach (var job in (await fixture.Client.BatchV1.ListNamespacedJobAsync(Namespace)).Items)
+        {
+            await fixture.Client.BatchV1.DeleteNamespacedJobAsync(job.Metadata.Name, Namespace,
+                propagationPolicy: "Background");
+        }
+
+        foreach (var configMap in (await fixture.Client.CoreV1.ListNamespacedConfigMapAsync(Namespace)).Items
+                 .Where(c => c.Metadata.Name.EndsWith("-validate", StringComparison.Ordinal)))
+        {
+            await fixture.Client.CoreV1.DeleteNamespacedConfigMapAsync(configMap.Metadata.Name, Namespace);
+        }
+
         foreach (var secret in (await fixture.Client.CoreV1.ListNamespacedSecretAsync(Namespace)).Items
                  .Where(s => s.Metadata.Name.StartsWith(Release, StringComparison.Ordinal)))
         {

@@ -107,9 +107,9 @@ sends for a workload's `ConfigFile`. Three tests:
 
 | Test | What it shows |
 |---|---|
-| `SecretValues_AreInTheOperatorSecretOnly_AndThePodGetsConfigSecretsAndVolume` | The clear-text secret (and its plain SHA-256) is in no ConfigMap, `helm get values --all`, `helm get manifest`, `helm history` (the desired-state stamp), pod or Deployment, and in no log line of the reconciler, the helm runner or the helm process; the operator Secret holds it; the pod starts only with the config file, the secret env variable and the secret file present; the PVC exists and the strategy is `Recreate`. |
+| `SecretValues_AreInTheOperatorSecretOnly_AndThePodGetsConfigSecretsAndVolume` | Deployed with the validator, so the hook ConfigMap and Job run. The clear-text secret (and its plain SHA-256) is in no ConfigMap (also sampled while the hook runs, before helm deletes the hook ConfigMap), `helm get values --all`, `helm get manifest`, `helm get hooks`, `helm history` (the desired-state stamp), pod or Deployment, and in no log line of the reconciler, the helm runner or the helm process; the operator Secret holds it; the pod starts only with the config file, the secret env variable and the secret file present; the PVC exists and the strategy is `Recreate`. |
 | `ChangedConfigOrSecret_RollsThePod_AnUnchangedRedeployDoesNot` | A redeploy with the same values keeps the pod; a changed config changes `checksum/config` and rolls the pod; a changed secret changes `checksum/secrets` and rolls it. |
-| `ConfigTheValidatorRefuses_FailsTheRollout_AndThePreviousReleaseKeepsRunning` | The validator init container refuses the new config, helm's wait fails (default timeout, about five minutes), helm rolls back: the newest revision is `deployed`, the earlier pod still runs and the ConfigMap holds the earlier config. |
+| `ConfigTheValidatorRefuses_FailsTheRollout_AndThePreviousReleaseKeepsRunning` | The chart's pre-upgrade hook Job runs the validator on the new config and fails, so helm aborts before the Deployment changes and rolls back: the newest revision is `deployed`, the very same pod (same UID, also with persistence, strategy `Recreate`) still runs, the ConfigMap holds the earlier config and the failed hook Job is kept for diagnosis. |
 
 ```bash
 OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
