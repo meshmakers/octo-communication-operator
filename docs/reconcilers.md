@@ -283,7 +283,15 @@ it ran during the first.
 `WorkloadReconciler.DeployAsync` is now single-flight and state-aware:
 
 - It computes a **desired-state fingerprint** (`DesiredStateFingerprint`: truncated SHA-256 of the request DTO
-  without `IsReconciliation`, plus the operator context layer). Secret values are hashed, never stored beside it.
+  without `IsReconciliation`, plus the operator context layer). No hash in it is computed over a clear-text secret: the
+  values of secret-flagged overrides are blanked and the repository password is left out (it fetches the chart and is
+  not part of the release). A deploy with secret values adds the salted HMAC of those values instead (see
+  [Checksum of the Secret Values](#checksum-of-the-secret-values)), so a changed secret value is still a different
+  desired state. The fingerprint that decides joining a running deploy keys it with a salt that never leaves the
+  operator process; the one stamped into the helm description uses the salt of the release's operator Secret. A
+  workload without secret values and without a repository password keeps its fingerprint across this change; one with
+  secret values, or whose chart repository has a password, redeploys once after the operator upgrade (its earlier stamp
+  was computed differently).
 - **Same release, same fingerprint already running** → the second request *joins* it and shares its outcome (success or
   the same exception). No second helm process, no "already in progress" error.
 - **Same release, different fingerprint running** → waits for the running deploy, then deploys. Other releases are
@@ -520,6 +528,29 @@ release. Tests: `FirstDeployAfterTheRevert_RemovesThePlainAndTheOrphanedRandomSe
 alone does not stop a release from naming another release's fixed Secret. Deploy every workload
 once after the operator upgrade (a reconciliation is not enough), also one without `ReceivesClusterSecrets`: its fixed
 Secret still holds the broker password of the earlier operator. The deploy judges the value keys and removes that Secret.
+
+## Checksum of the Secret Values
+
+A chart restarts its pod on a changed secret value through an annotation over a checksum of the values (the generic
+`octo-mesh-app` chart: `checksum/secrets`). A pod annotation is readable by everyone who may read the pod, and a plain
+hash of a short secret can be guessed offline, so the operator never hands a chart a plain hash.
+
+- When a deploy has secret-flagged values, the operator passes `--set octoSecretsChecksum=<hex>`: HMAC-SHA256 over the
+  secret entries (ordered by path, each path and value length-prefixed), keyed with a random 32-byte salt
+  (`OperatorSecretChecksum`). `--set` beats every values file, so neither the ValuesYaml nor a ValueOverride pins it.
+  A deploy without secret values passes nothing.
+- The salt is kept in the annotation `octo-mesh.meshmakers.io/secrets-checksum-salt` of the release's operator Secret.
+  The next deploy reuses the salt of the workload's current operator Secret, else of an earlier one of the release
+  (a workload with cluster secrets gets a Secret of a new name each time); a Secret that is not the workload's
+  (`OperatorSecretOwner`) or a salt of another length is never reused. An unchanged set of values therefore keeps the
+  checksum and the pod is not restarted; a changed value gives a new checksum and a rollout.
+- The clear text stays in the operator Secret: the values files carry only `valueFrom.secretKeyRef`, `--set` only the
+  checksum, and no log line names a value.
+
+Tests: `SecretsChecksumTests` (checksum and salt, no plain hash, stable on redeploy, new on a changed value, foreign
+Secret, no clear text in values files, `--set` arguments or log lines; the helm description is the fingerprint over the
+salted checksum, never a hash over a clear-text value or the repository password, it changes with a secret value, and a
+reconciliation of the deployed secrets runs no helm).
 
 ## Secret References of Every Workload
 

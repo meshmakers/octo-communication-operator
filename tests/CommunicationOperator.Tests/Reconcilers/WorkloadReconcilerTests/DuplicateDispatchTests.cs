@@ -35,7 +35,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
     private string Release => WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId);
 
     private string StampOf(WorkloadDeployedDto dto) =>
-        WorkloadReconciler.DeployStampPrefix + WorkloadReconciler.DesiredStateFingerprint(dto, Options);
+        WorkloadReconciler.DeployStampPrefix + WorkloadReconciler.DesiredStateFingerprint(dto, Options, null);
 
     private int InstallCalls => Helm.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IHelmRunner.UpgradeInstallAsync));
 
@@ -241,9 +241,9 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
     [Test]
     public async Task Fingerprint_IgnoresTheReconciliationFlag_ButNotTheState()
     {
-        var plain = WorkloadReconciler.DesiredStateFingerprint(Dto(isReconciliation: false), Options);
-        var reconcile = WorkloadReconciler.DesiredStateFingerprint(Dto(isReconciliation: true), Options);
-        var other = WorkloadReconciler.DesiredStateFingerprint(Dto(chartVersion: "9.9.9"), Options);
+        var plain = WorkloadReconciler.DesiredStateFingerprint(Dto(isReconciliation: false), Options, null);
+        var reconcile = WorkloadReconciler.DesiredStateFingerprint(Dto(isReconciliation: true), Options, null);
+        var other = WorkloadReconciler.DesiredStateFingerprint(Dto(chartVersion: "9.9.9"), Options, null);
 
         await Assert.That(reconcile).IsEqualTo(plain);
         await Assert.That(other).IsNotEqualTo(plain);
@@ -265,10 +265,10 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         // AB#10093: the lower bound travels with --set, outside the context file; it must still be desired state, or a
         // reconciliation after an operator upgrade would skip the redeploy that applies it.
         var adapter = Dto() with { ChartName = "octo-mesh-adapter" };
-        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
-        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { DefaultWriteMode = "Enforce" });
-        var otherChartUnset = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions());
-        var otherChartInvalid = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions { DefaultWriteMode = "LogOnly" });
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions(), null);
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { DefaultWriteMode = "Enforce" }, null);
+        var otherChartUnset = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions(), null);
+        var otherChartInvalid = WorkloadReconciler.DesiredStateFingerprint(Dto(), new OperatorOptions { DefaultWriteMode = "LogOnly" }, null);
 
         await Assert.That(enforce).IsNotEqualTo(unset);
         await Assert.That(otherChartInvalid).IsEqualTo(otherChartUnset);
@@ -276,7 +276,7 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         // The case of an operator upgrade with the cluster mode unset: the context file is the same for both, only the
         // AuditOnly bound of the mesh adapter differs - it alone must change the hash.
         var sameInputOtherChart = WorkloadReconciler.DesiredStateFingerprint(adapter with { ChartName = "voest-app" },
-            new OperatorOptions());
+            new OperatorOptions(), null);
         var contextOfAdapter = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter);
         var contextOfOther = WorkloadContextValuesBuilder.Build(new OperatorOptions(), adapter with { ChartName = "voest-app" });
         await Assert.That(contextOfAdapter).IsEqualTo(contextOfOther);
@@ -293,10 +293,10 @@ internal class DuplicateDispatchTests : WorkloadReconcilerTestsBase
         // setting the mode changes the desired state of the mesh adapters (bound and projection), and of other charts
         // only through the projected context value.
         var adapter = Dto() with { ChartName = "octo-mesh-adapter" };
-        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
-        var blank = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = " " });
-        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "Enforce" });
-        var auditOnly = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "AuditOnly" });
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions(), null);
+        var blank = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = " " }, null);
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "Enforce" }, null);
+        var auditOnly = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { TypeRolesMode = "AuditOnly" }, null);
 
         await Assert.That(blank).IsEqualTo(unset);
         await Assert.That(enforce).IsNotEqualTo(unset);

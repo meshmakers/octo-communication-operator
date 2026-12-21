@@ -345,14 +345,14 @@ internal class McpServerAllowListClusterValueTests : WorkloadReconcilerTestsBase
     {
         var adapter = AdapterDto();
         var other = AdapterDto("voest-app");
-        var withoutOperatorValue = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
+        var withoutOperatorValue = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions(), null);
         var withEmptyValue = WorkloadReconciler.DesiredStateFingerprint(adapter,
-            new OperatorOptions { McpServerAllowList = "" });
+            new OperatorOptions { McpServerAllowList = "" }, null);
         var withServer = WorkloadReconciler.DesiredStateFingerprint(adapter,
-            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" });
-        var otherWithoutValue = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions());
+            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" }, null);
+        var otherWithoutValue = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions(), null);
         var otherWithServer = WorkloadReconciler.DesiredStateFingerprint(other,
-            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" });
+            new OperatorOptions { McpServerAllowList = "https://mcp.example.test" }, null);
 
         await Assert.That(withEmptyValue).IsEqualTo(withoutOperatorValue);
         await Assert.That(withServer).IsNotEqualTo(withoutOperatorValue);

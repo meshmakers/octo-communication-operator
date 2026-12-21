@@ -359,12 +359,12 @@ internal class ReadGuardClusterDefaultTests : WorkloadReconcilerTestsBase
         // every workload - adapters through the projection and the bound, other charts through the projection.
         var adapter = AdapterDto();
         var other = AdapterDto("voest-app");
-        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions());
-        var invalid = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMode = "enforce" });
-        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMode = "Enforce" });
-        var caps = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMaxResultTake = 5000 });
-        var otherUnset = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions());
-        var otherEnforce = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions { RuntimeReadGuardMode = "Enforce" });
+        var unset = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions(), null);
+        var invalid = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMode = "enforce" }, null);
+        var enforce = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMode = "Enforce" }, null);
+        var caps = WorkloadReconciler.DesiredStateFingerprint(adapter, new OperatorOptions { RuntimeReadGuardMaxResultTake = 5000 }, null);
+        var otherUnset = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions(), null);
+        var otherEnforce = WorkloadReconciler.DesiredStateFingerprint(other, new OperatorOptions { RuntimeReadGuardMode = "Enforce" }, null);
 
         await Assert.That(invalid).IsEqualTo(unset);
         await Assert.That(enforce).IsNotEqualTo(unset);

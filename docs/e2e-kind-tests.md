@@ -98,3 +98,25 @@ OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
 ```
 
 Everything lives in `octo-allowlist-e2e`. Without the variable the tests report as skipped.
+
+## Generic app chart with a config file and secret values
+
+`tests/CommunicationOperator.Tests/E2E/GenericAppChartKindE2ETests` deploys the `octo-mesh-app` chart of octo-helm-core
+through the real reconciler and helm, with a config file and secret values in the shape the communication controller
+sends for a workload's `ConfigFile`. Three tests:
+
+| Test | What it shows |
+|---|---|
+| `SecretValues_AreInTheOperatorSecretOnly_AndThePodGetsConfigSecretsAndVolume` | Deployed with the validator, so the hook ConfigMap and Job run. The clear-text secret (and its plain SHA-256) is in no ConfigMap (also sampled while the hook runs, before helm deletes the hook ConfigMap), `helm get values --all`, `helm get manifest`, `helm get hooks`, `helm history` (the desired-state stamp), pod or Deployment, and in no log line of the reconciler, the helm runner or the helm process; the operator Secret holds it; the pod starts only with the config file, the secret env variable and the secret file present; the PVC exists and the strategy is `Recreate`. |
+| `ChangedConfigOrSecret_RollsThePod_AnUnchangedRedeployDoesNot` | A redeploy with the same values keeps the pod; a changed config changes `checksum/config` and rolls the pod; a changed secret changes `checksum/secrets` and rolls it. |
+| `ConfigTheValidatorRefuses_FailsTheRollout_AndThePreviousReleaseKeepsRunning` | The chart's pre-upgrade hook Job runs the validator on the new config and fails, so helm aborts before the Deployment changes and rolls back: the newest revision is `deployed`, the very same pod (same UID, also with persistence, strategy `Recreate`) still runs, the ConfigMap holds the earlier config and the failed hook Job is kept for diagnosis. |
+
+```bash
+OCTO_OPERATOR_E2E_KUBECONTEXT=kind-kind \
+  dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tests.csproj \
+  -c DebugL --no-build -- --treenode-filter "/*/*/GenericAppChartKindE2ETests/*"
+```
+
+Needs helm 4, the image `busybox:1.36` and the chart: `OCTO_OPERATOR_E2E_APP_CHART`, else
+`octo-helm-core/src/octo-mesh-app` found in a folder above the test assembly (a lane or the monorepo layout).
+Everything lives in `octo-generic-app-e2e`. Without the variable or the chart the tests report as skipped.
