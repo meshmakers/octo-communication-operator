@@ -283,7 +283,14 @@ it ran during the first.
 `WorkloadReconciler.DeployAsync` is now single-flight and state-aware:
 
 - It computes a **desired-state fingerprint** (`DesiredStateFingerprint`: truncated SHA-256 of the request DTO
-  without `IsReconciliation`, plus the operator context layer). Secret values are hashed, never stored beside it.
+  without `IsReconciliation`, plus the operator context layer). No hash in it is computed over a clear-text secret: the
+  values of secret-flagged overrides are blanked and the repository password is left out (it fetches the chart and is
+  not part of the release). A deploy with secret values adds the salted HMAC of those values instead (see
+  [Checksum of the Secret Values](#checksum-of-the-secret-values)), so a changed secret value is still a different
+  desired state. The fingerprint that decides joining a running deploy keys it with a salt that never leaves the
+  operator process; the one stamped into the helm description uses the salt of the release's operator Secret. A
+  workload without secret values keeps its fingerprint across this change; one with secret values redeploys once
+  after the operator upgrade (its earlier stamp was computed differently).
 - **Same release, same fingerprint already running** → the second request *joins* it and shares its outcome (success or
   the same exception). No second helm process, no "already in progress" error.
 - **Same release, different fingerprint running** → waits for the running deploy, then deploys. Other releases are
@@ -540,7 +547,9 @@ hash of a short secret can be guessed offline, so the operator never hands a cha
   checksum, and no log line names a value.
 
 Tests: `SecretsChecksumTests` (checksum and salt, no plain hash, stable on redeploy, new on a changed value, foreign
-Secret, no clear text in values files, `--set` arguments or log lines).
+Secret, no clear text in values files, `--set` arguments or log lines; the helm description is the fingerprint over the
+salted checksum, never a hash over a clear-text value or the repository password, it changes with a secret value, and a
+reconciliation of the deployed secrets runs no helm).
 
 ## Secret References of Every Workload
 

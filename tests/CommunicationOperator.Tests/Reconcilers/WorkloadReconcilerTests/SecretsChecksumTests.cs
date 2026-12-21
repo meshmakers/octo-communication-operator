@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
 using Meshmakers.Octo.Communication.Operator.Reconcilers;
 using Meshmakers.Octo.Communication.Operator.Tests.Common;
@@ -24,6 +25,7 @@ internal class SecretsChecksumTests : WorkloadReconcilerTestsBase
     private readonly WorkloadReconciler _reconciler;
     private readonly List<string> _valuesFiles = [];
     private readonly List<IReadOnlyDictionary<string, string>> _setValues = [];
+    private readonly List<string?> _descriptions = [];
 
     private static string Release => WorkloadReconciler.ReleaseName(TenantId, WorkloadRtId);
     private static string SecretName => WorkloadReconciler.SecretName(Release);
@@ -41,6 +43,7 @@ internal class SecretsChecksumTests : WorkloadReconcilerTestsBase
             {
                 _valuesFiles.Add(string.Join("\n", call.ArgAt<IReadOnlyList<string>>(4).Select(File.ReadAllText)));
                 _setValues.Add(new Dictionary<string, string>(call.ArgAt<IReadOnlyDictionary<string, string>>(5)));
+                _descriptions.Add(call.ArgAt<string?>(6));
                 return Task.CompletedTask;
             });
     }
@@ -172,5 +175,86 @@ internal class SecretsChecksumTests : WorkloadReconcilerTestsBase
             .IsEqualTo(OperatorSecretChecksum.Compute(salt, [Entry("b", "2"), Entry("a", "1")]));
         await Assert.That(OperatorSecretChecksum.Compute(salt, [Entry("a", "bc")]))
             .IsNotEqualTo(OperatorSecretChecksum.Compute(salt, [Entry("ab", "c")]));
+    }
+
+    // Abuse case 13: the desired-state fingerprint in the helm revision description (readable by everyone who may read
+    // the release) is never a hash computed over a clear-text secret value.
+
+    [Test]
+    public async Task HelmDescription_IsTheFingerprintOverTheSaltedChecksum_NotOverAClearTextValue()
+    {
+        await _reconciler.DeployAsync(App(), CancellationToken.None);
+
+        var salt = _secrets[SecretName].Metadata.Annotations[OperatorSecretChecksum.SaltAnnotation];
+        var expected = WorkloadReconciler.DeployStampPrefix + WorkloadReconciler.DesiredStateFingerprint(App(), Options,
+            OperatorSecretChecksum.Compute(salt, App().Values.Where(v => v.IsSecret)));
+        using var _ = Assert.Multiple();
+        await Assert.That(_descriptions[0]).IsEqualTo(expected);
+        await Assert.That(_descriptions[0]!).DoesNotContain(ApiKey);
+        await Assert.That(_descriptions[0]!).DoesNotContain(Password);
+        await Assert.That(_descriptions[0]).IsNotEqualTo(WorkloadReconciler.DeployStampPrefix + RawValueHash(App()));
+    }
+
+    [Test]
+    public async Task Fingerprint_TakesNoClearTextSecretOrRepositoryPassword_OnlyTheChecksum()
+    {
+        // With the same checksum argument the clear-text values make no difference: no raw value enters the hash.
+        var one = WorkloadReconciler.DesiredStateFingerprint(App() with { RepositoryPassword = "repo-one" }, Options,
+            "checksum");
+        var other = WorkloadReconciler.DesiredStateFingerprint(
+            App(apiKey: "other-key", password: "other-password") with { RepositoryPassword = "repo-two" }, Options,
+            "checksum");
+        var otherChecksum = WorkloadReconciler.DesiredStateFingerprint(App(), Options, "another-checksum");
+
+        using var _ = Assert.Multiple();
+        await Assert.That(other).IsEqualTo(one);
+        await Assert.That(otherChecksum).IsNotEqualTo(one);
+    }
+
+    [Test]
+    public async Task Fingerprint_WithoutSecretValues_IsUnchangedByTheFix()
+    {
+        // A workload without secret values keeps its fingerprint, so an operator upgrade redeploys none of them.
+        var plain = App() with { Values = App().Values.Where(v => !v.IsSecret).ToArray() };
+
+        await Assert.That(WorkloadReconciler.DesiredStateFingerprint(plain, Options, null))
+            .IsEqualTo(RawValueHash(plain));
+    }
+
+    [Test]
+    public async Task HelmDescription_ChangesWithASecretValue()
+    {
+        await _reconciler.DeployAsync(App(), CancellationToken.None);
+        await _reconciler.DeployAsync(App(password: "rotated-" + Password), CancellationToken.None);
+
+        await Assert.That(_descriptions[1]).IsNotEqualTo(_descriptions[0]);
+    }
+
+    [Test]
+    public async Task Reconciliation_OfTheDeployedSecrets_NeedsNoHelmRun()
+    {
+        // AB#6471 with secret values: the stamp uses the salt the operator Secret keeps, so a re-sent dispatch of the
+        // same desired state matches the deployed revision; a changed secret value does not.
+        await _reconciler.DeployAsync(App(), CancellationToken.None);
+        Helm.GetLatestReleaseRevisionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(1, "deployed", _descriptions[0]));
+
+        await _reconciler.DeployAsync(App() with { IsReconciliation = true }, CancellationToken.None);
+        var afterSame = _descriptions.Count;
+        await _reconciler.DeployAsync(App(password: "rotated-" + Password) with { IsReconciliation = true },
+            CancellationToken.None);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(afterSame).IsEqualTo(1);
+        await Assert.That(_descriptions.Count).IsEqualTo(2);
+    }
+
+    /// <summary>The fingerprint as it was before AB#10378: a truncated SHA-256 over the DTO with its clear-text values.</summary>
+    private string RawValueHash(WorkloadDeployedDto workload)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(workload with { IsReconciliation = false });
+        var context = WorkloadContextValuesBuilder.Build(Options, workload) ?? string.Empty;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context));
+        return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 }

@@ -129,6 +129,19 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>
+    /// Salt of the in-process fingerprint of <see cref="DeployAsync"/> (joining a running deploy); it never leaves
+    /// the process and never reaches a log line or helm.
+    /// </summary>
+    private static readonly string ProcessSalt = OperatorSecretChecksum.NewSalt();
+
+    /// <summary>Salted HMAC of the secret-flagged entries, or null when there are none.</summary>
+    internal static string? SecretsChecksum(string salt, IEnumerable<ValueOverrideDto> values)
+    {
+        var secretEntries = values.Where(v => v.IsSecret).ToArray();
+        return secretEntries.Length == 0 ? null : OperatorSecretChecksum.Compute(salt, secretEntries);
+    }
+
     /// <summary>Prefix of the <c>helm --description</c> text that carries the desired-state fingerprint.</summary>
     internal const string DeployStampPrefix = "octo-deploy:";
 
@@ -200,7 +213,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
 
         var release = ReleaseName(workload.TenantId, workload.WorkloadRtId);
-        var fingerprint = DesiredStateFingerprint(workload, _options);
+        // The fingerprint that decides joining or waiting for a running deploy of this process keys the secret values
+        // with a salt that never leaves the process; the one stamped into the helm description uses the salt of the
+        // release's operator Secret (DeployCoreAsync).
+        var fingerprint = DesiredStateFingerprint(workload, _options, SecretsChecksum(ProcessSalt, workload.Values));
 
         while (true)
         {
@@ -220,7 +236,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             {
                 try
                 {
-                    await DeployCoreAsync(workload, release, fingerprint, cancellationToken);
+                    await DeployCoreAsync(workload, release, cancellationToken);
                     lock (_flightsGate)
                     {
                         _deployFlights.Remove(release);
@@ -270,11 +286,28 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
     /// Hash of everything a deploy request asks for, minus the one flag that only says <em>why</em> it was
     /// sent (<see cref="WorkloadDeployedDto.IsReconciliation"/>) — plus the operator-managed context layer,
     /// so a changed cluster default is a different desired state. Written into the helm revision
-    /// description on success. Truncated SHA-256; secret values are inside the hash, never beside it.
+    /// description on success (readable by everyone who may read the release), so no hash in it is ever computed
+    /// over a clear-text secret (AB#10378): the values of secret-flagged overrides are blanked and the repository
+    /// password is left out (it fetches the chart, it is not part of the release); instead the caller passes
+    /// <paramref name="secretsChecksum"/>, the salted HMAC of the secret values (<see cref="OperatorSecretChecksum"/>),
+    /// so a changed secret value is still a different desired state. Truncated SHA-256.
     /// </summary>
-    internal static string DesiredStateFingerprint(WorkloadDeployedDto workload, OperatorOptions options)
+    /// <param name="workload">The deploy request.</param>
+    /// <param name="options">The operator options (context layer and cluster bounds).</param>
+    /// <param name="secretsChecksum">
+    /// Keyed checksum of the secret-flagged values (never a plain hash), or null when the request has none.
+    /// </param>
+    internal static string DesiredStateFingerprint(WorkloadDeployedDto workload, OperatorOptions options,
+        string? secretsChecksum)
     {
-        var normalized = workload with { IsReconciliation = false };
+        var normalized = workload with
+        {
+            IsReconciliation = false,
+            RepositoryPassword = null,
+            Values = workload.Values
+                .Select(v => v.IsSecret ? v with { Value = string.Empty } : v)
+                .ToArray(),
+        };
         var json = JsonSerializer.Serialize(normalized);
         var context = WorkloadContextValuesBuilder.Build(options, workload) ?? string.Empty;
         // AB#10093: the lower bound of the default writer mode travels with --set, outside the context file; it is part
@@ -306,12 +339,17 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--set--\n" + WorkloadContextValuesBuilder.McpServerAllowListPath + "=" + mcpServerAllowList;
         }
 
+        // Absent without secret values, so a workload without secrets keeps its fingerprint across this change.
+        if (secretsChecksum is not null)
+        {
+            setPart += "\n--secrets--\n" + secretsChecksum;
+        }
+
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json + "\n--context--\n" + context + setPart));
         return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 
-    private async Task DeployCoreAsync(WorkloadDeployedDto workload, string release, string fingerprint,
-        CancellationToken cancellationToken)
+    private async Task DeployCoreAsync(WorkloadDeployedDto workload, string release, CancellationToken cancellationToken)
     {
         var ns = ResolveNamespace(workload.WorkloadType);
         var usesRandomSecretName = GetsClusterSecrets(workload, _options);
@@ -351,6 +389,19 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // there is nothing to restore — the dispatch was only re-sent because the report of the
             // earlier deploy never reached the controller. Running helm again would add a revision
             // (and a rollout) for no change; reporting success is the reconciliation.
+            // The salt of the workload's operator Secret keys the secret values of the stamped fingerprint and the
+            // checksum/secrets value below; a first deploy draws a new one, which the Secret then keeps.
+            string? checksumSalt = null;
+            if (workload.Values.Any(v => v.IsSecret))
+            {
+                checksumSalt = await FindChecksumSaltAsync(ns, release, secretName,
+                    new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId), deployToken)
+                    ?? OperatorSecretChecksum.NewSalt();
+            }
+
+            var fingerprint = DesiredStateFingerprint(workload, _options,
+                checksumSalt is null ? null : SecretsChecksum(checksumSalt, workload.Values));
+
             if (workload.IsReconciliation && await IsDesiredStateAlreadyDeployedAsync(release, ns, fingerprint, deployToken))
             {
                 _logger.LogInformation(
@@ -437,10 +488,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // so an unchanged set of values keeps the checksum and the pod is not restarted. --set, so neither the
                 // ValuesYaml nor a ValueOverride can pin it.
                 var secretEntries = workload.Values.Where(v => v.IsSecret).ToArray();
-                string? checksumSalt = null;
                 if (secretEntries.Length > 0)
                 {
-                    checksumSalt = await FindChecksumSaltAsync(ns, release, secretName,
+                    // Cluster secrets appended above may be the only secret values; then the salt is looked up here.
+                    checksumSalt ??= await FindChecksumSaltAsync(ns, release, secretName,
                         new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId), deployToken)
                         ?? OperatorSecretChecksum.NewSalt();
                     setValues[OperatorSecretChecksum.ValuePath] =
