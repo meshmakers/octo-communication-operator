@@ -424,9 +424,29 @@ and `image.tag` is allowed only next to it and only as a plain tag (`[A-Za-z0-9_
 no `/`, `:` or `@`). The registry (`image.privateRegistry`), `pullPolicy`, commands, probes and volumes stay refused, so
 the image is always `<cluster registry>/<listed repository>:<plain tag>`. An empty list keeps every image key refused.
 The start validates the entries: a repository has at least two lower-case path components and a first one without a
-dot or port, so it can never name a registry host. Residual: whoever can push to the listed repository of the cluster
-registry (today only the CI of that repository) decides the code that runs with the cluster credentials. Tests:
-`TenantValueKeysExceptionsTests`, `WorkloadAllowListOptionsBindingTests`.
+dot or port, so it cannot name a registry host by itself.
+
+**Listed repository with a registry host** (AB#11745). A workload whose image lives in a registry other than the
+cluster's (for example a chart that pulls from an internal registry) cannot use `image.privateRegistry`, which stays
+refused. Instead the cluster lists the full repository, `<host>[:port]/<path>`, for its tenant, and the tenant names it
+as `image.repository`. The chart then renders `<host>/<path>:<tag>`, because its `image.privateRegistry` stays empty.
+Such an entry is valid only when:
+
+- the host is written in lower case and, normalized like `WorkloadAllowList.NormalizeRegistryEntry` (trailing `/`,
+  lower case, Docker Hub aliases to `docker.io`), exactly equals an `ImageRegistries` entry without a path. An entry with
+  a namespace path (`host/customer-x`), a prefix or suffix of the host, a longer host or another port never qualifies it;
+- the path has the form of a repository without host (no tag, digest, scheme, user info, `..` or blank);
+- `Operator:ImageRegistry` is empty, because otherwise the chart would put the cluster registry in front of the host.
+
+The start refuses an invalid entry in every mode. The value check counts only entries that are valid under the current
+configuration, so an entry that reached the options in another way opens nothing either. The tenant's value must equal
+the listed string exactly: no case variant, no trailing `/`, no port that is not listed. The rendered-manifest check
+against `ImageRegistries` stays as a second line. The octo-helm-core charts apply the same rule when they render.
+
+Residual: whoever can push to the listed repository (today only the CI of that repository) decides the code that runs
+with the cluster credentials. So list only a host where only that CI can push to the listed path, and check this for
+each cluster before an entry with a host goes in. Tests: `TenantValueKeysExceptionsTests`,
+`WorkloadAllowListOptionsBindingTests`.
 
 Everything else (the other image keys, probes, volumes, annotations, `secrets`, `clusterDependencies`, service URIs,
 `networkPolicy`) comes from the chart and the operator's cluster context alone. A violation refuses the deploy with `WorkloadValuesRefusedException`, which names every refused key (never a

@@ -419,7 +419,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
             // before its secrets are appended.
             RefuseDeniedTenantValueKeys(
-                WorkloadTenantValueKeys.Violations(workload, _options, allowList.ClusterSecretTenantImages), workload,
+                WorkloadTenantValueKeys.Violations(workload, _options, allowList), workload,
                 release);
 
             // 0. If the workload opts in, append secret-flagged overrides for

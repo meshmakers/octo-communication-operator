@@ -262,4 +262,150 @@ internal class TenantValueKeysExceptionsTests : WorkloadReconcilerTestsBase
         await AssertRefusedBeforeAnything(
             AdapterDto(overrides: Overrides(("image.repository", ListedRepository), ("image.tag", "1"))),
             "ValueOverride key 'image.tag'");
+
+    // --- AB#11745: a listed repository with a registry host (DILOS adapter of a tenant on a private registry) ----
+
+    private const string Acr = "salzburgdev.azurecr.io";
+    private const string HostRepository = Acr + "/meshmakers/octo-dilos-adapter";
+
+    private void ListHostRepositoryWithBareRegistry()
+    {
+        ListImageFor(TenantId, HostRepository);
+        AllowList.ImageRegistries.Add(Acr);
+    }
+
+    [Test]
+    public async Task ListedHostRepository_InValuesYaml_Deploys() // R1
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertDeploys(AdapterDto($"image:\n  repository: {HostRepository}\n"));
+    }
+
+    [Test]
+    public async Task ListedHostRepositoryAndPlainTag_AsValueOverrides_Deploy() // R1
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertDeploys(AdapterDto(overrides: Overrides(("image.repository", HostRepository),
+            ("image.tag", "3.5.106"))));
+    }
+
+    [Test]
+    public async Task HostRepositoryWhileOnlyTheHostLessOneIsListed_IsRefusedBeforeAnything() // R2
+    {
+        ListImageFor(TenantId, "meshmakers/octo-dilos-adapter");
+        AllowList.ImageRegistries.Add(Acr);
+
+        await AssertRefusedBeforeAnything(AdapterDto(overrides: Overrides(("image.repository", HostRepository))),
+            "is not an image repository the cluster lists for this tenant");
+    }
+
+    [Test]
+    public async Task HostLessRepositoryWhileOnlyTheHostOneIsListed_IsRefusedBeforeAnything()
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertRefusedBeforeAnything(
+            AdapterDto(overrides: Overrides(("image.repository", "meshmakers/octo-dilos-adapter"))),
+            "is not an image repository the cluster lists for this tenant");
+    }
+
+    [Test]
+    [Arguments("")] // R3: no registry listed
+    [Arguments("other.azurecr.io")]
+    [Arguments(Acr + "/meshmakers")] // an entry with a path qualifies no host
+    [Arguments("azurecr.io")]
+    [Arguments(Acr + ".evil.com")]
+    public async Task ListedHostRepositoryWithoutItsBareRegistry_IsRefusedBeforeAnything(string registry)
+    {
+        ListImageFor(TenantId, HostRepository);
+        if (registry.Length > 0)
+        {
+            AllowList.ImageRegistries.Add(registry);
+        }
+
+        await AssertRefusedBeforeAnything(AdapterDto(overrides: Overrides(("image.repository", HostRepository))),
+            "ValueOverride key 'image.repository'");
+    }
+
+    [Test]
+    public async Task ListedHostRepositoryWithOperatorImageRegistrySet_IsRefusedBeforeAnything() // R4
+    {
+        ListHostRepositoryWithBareRegistry();
+        Options.ImageRegistry = Acr;
+
+        await AssertRefusedBeforeAnything(AdapterDto(overrides: Overrides(("image.repository", HostRepository))),
+            "ValueOverride key 'image.repository'");
+    }
+
+    [Test]
+    public async Task HostLessListedRepositoryWithOperatorImageRegistrySet_StillDeploys()
+    {
+        ListImageFor(TenantId);
+        Options.ImageRegistry = "docker.mm.cloud";
+
+        await AssertDeploys(AdapterDto(overrides: Overrides(("image.repository", ListedRepository))));
+    }
+
+    [Test]
+    [Arguments("image:\n  privateRegistry: salzburgdev.azurecr.io\n  repository: meshmakers/octo-dilos-adapter\n")] // R5
+    [Arguments("image:\n  privateRegistry: salzburgdev.azurecr.io\n  repository: salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter\n")]
+    [Arguments("image:\n  privateRegistry: \"\"\n  repository: salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter\n")]
+    public async Task PrivateRegistryNextToAListedHostRepository_StaysRefused(string valuesYaml)
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertRefusedBeforeAnything(AdapterDto(valuesYaml), "image.privateRegistry");
+    }
+
+    [Test]
+    public async Task AnotherTenantNamingTheListedHostRepository_IsRefusedBeforeAnything() // R6
+    {
+        ListImageFor("lkv", HostRepository);
+        AllowList.ImageRegistries.Add(Acr);
+
+        await AssertRefusedBeforeAnything(AdapterDto(overrides: Overrides(("image.repository", HostRepository))),
+            "ValueOverride key 'image.repository'");
+    }
+
+    [Test]
+    [Arguments("SALZBURGDEV.AZURECR.IO/meshmakers/octo-dilos-adapter")] // R7
+    [Arguments("Salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter")]
+    [Arguments("salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter/")]
+    [Arguments(" salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter")]
+    [Arguments("index.docker.io/meshmakers/octo-dilos-adapter")]
+    [Arguments("salzburgdev.azurecr.io:443/meshmakers/octo-dilos-adapter")]
+    [Arguments("salzburgdev.azurecr.io/meshmakers/octo-dilos-adapter:latest")]
+    public async Task VariantOfTheListedHostRepository_IsRefusedBeforeAnything(string repository)
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertRefusedBeforeAnything(AdapterDto(overrides: Overrides(("image.repository", repository))),
+            "is not an image repository the cluster lists for this tenant");
+    }
+
+    [Test]
+    public async Task UpperCaseHostEntry_OpensNoTenantValue()
+    {
+        // An entry the start refuses (upper-case host) never opens a tenant value, even when it got into the options.
+        ListImageFor(TenantId, "SALZBURGDEV.AZURECR.IO/meshmakers/octo-dilos-adapter");
+        AllowList.ImageRegistries.Add(Acr);
+
+        await AssertRefusedBeforeAnything(
+            AdapterDto(overrides: Overrides(("image.repository", "SALZBURGDEV.AZURECR.IO/meshmakers/octo-dilos-adapter"))),
+            "ValueOverride key 'image.repository'");
+    }
+
+    [Test]
+    public async Task WorkloadWithoutClusterSecrets_IsNotJudged() // R8
+    {
+        var dto = AdapterDto(overrides: Overrides(("image.repository", HostRepository), ("image.privateRegistry", Acr))) with
+        {
+            ReceivesClusterSecrets = false,
+            ChartName = "plain-app", // reads neither the broker password nor the OCR licence key
+        };
+
+        await Assert.That(WorkloadTenantValueKeys.Violations(dto, Options, AllowList)).IsEmpty();
+    }
 }

@@ -15,7 +15,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     annotations, other secrets, cluster dependencies, service URIs and the image registry come from the chart and the
 ///     operator's cluster context alone. <c>image.repository</c> and <c>image.tag</c> are refused too, unless the
 ///     cluster lists that exact repository for the workload's tenant (<see cref="WorkloadAllowListOptions.ClusterSecretTenantImages" />);
-///     then the repository must be listed and the tag a plain tag. Charts render some of these values unquoted, so a scalar key takes only a
+///     then the repository must be listed and the tag a plain tag. A listed repository with a registry host counts only
+///     while it is valid with the cluster's image registries and an empty operator image registry (AB#11745). Charts render some of these values unquoted, so a scalar key takes only a
 ///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
 ///     secret, repository or helm run. Judged is every workload <see cref="WorkloadReconciler.GetsClusterSecrets" />
 ///     names, also one without the flag that gets only the broker password or the OCR licence key. An adapter pool may
@@ -103,7 +104,21 @@ public static class WorkloadTenantValueKeys
     ///     controller deploys it) count.
     /// </summary>
     public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload, OperatorOptions options,
-        IReadOnlyList<WorkloadAllowListTenantImageOptions> tenantImages)
+        IReadOnlyList<WorkloadAllowListTenantImageOptions> tenantImages) =>
+        Violations(workload, options, tenantImages, []);
+
+    /// <summary>
+    ///     Every refused key or value of <paramref name="workload" /> under the cluster's allow-list: its tenant image
+    ///     entries count only as far as they are valid with its <c>ImageRegistries</c> and the operator's
+    ///     <c>ImageRegistry</c> (<see cref="WorkloadAllowListRegistration.IsValidTenantImage(WorkloadAllowListTenantImageOptions, IReadOnlyCollection{string}, string?)" />),
+    ///     so an entry with a registry host the start would refuse never opens a tenant value either (AB#11745).
+    /// </summary>
+    public static IReadOnlyList<string> Violations(WorkloadDeployedDto workload, OperatorOptions options,
+        WorkloadAllowListOptions allowList) =>
+        Violations(workload, options, allowList.ClusterSecretTenantImages, allowList.ImageRegistries);
+
+    private static IReadOnlyList<string> Violations(WorkloadDeployedDto workload, OperatorOptions options,
+        IReadOnlyList<WorkloadAllowListTenantImageOptions> tenantImages, IReadOnlyCollection<string> imageRegistries)
     {
         if (!WorkloadReconciler.GetsClusterSecrets(workload, options))
         {
@@ -112,7 +127,9 @@ public static class WorkloadTenantValueKeys
 
         var listedRepositories = tenantImages
             .Where(entry => !string.IsNullOrEmpty(entry.TenantId) &&
-                            string.Equals(entry.TenantId, workload.TenantId, StringComparison.OrdinalIgnoreCase))
+                            string.Equals(entry.TenantId, workload.TenantId, StringComparison.OrdinalIgnoreCase) &&
+                            WorkloadAllowListRegistration.IsValidTenantImage(entry, imageRegistries,
+                                options.ImageRegistry))
             .Select(entry => entry.Repository)
             .Where(repository => !string.IsNullOrEmpty(repository))
             .ToHashSet(StringComparer.Ordinal);
