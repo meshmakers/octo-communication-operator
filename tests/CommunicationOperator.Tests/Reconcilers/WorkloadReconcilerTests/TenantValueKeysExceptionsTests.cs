@@ -408,4 +408,86 @@ internal class TenantValueKeysExceptionsTests : WorkloadReconcilerTestsBase
 
         await Assert.That(WorkloadTenantValueKeys.Violations(dto, Options, AllowList)).IsEmpty();
     }
+
+    // --- AB#11745, Tyr's case of PR #72: a chart whose own values default image.privateRegistry (octo-dilos-adapter
+    // has its own chart) would put that registry in front of the listed host. The operator passes the key empty with
+    // --set, which beats the chart default and every values file, so the pod runs exactly the listed repository.
+
+    private Task InstalledWithPrivateRegistry(string? expected) =>
+        Helm.Received(1).UpgradeInstallAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(setValues => expected == null
+                ? !setValues.ContainsKey(WorkloadTenantValueKeys.ImagePrivateRegistryKey)
+                : setValues.ContainsKey(WorkloadTenantValueKeys.ImagePrivateRegistryKey) &&
+                  setValues[WorkloadTenantValueKeys.ImagePrivateRegistryKey] == expected),
+            Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>());
+
+    private Task RenderedWithPrivateRegistry(string expected) =>
+        Helm.Received(1).UpgradeInstallDryRunAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyList<string>>(),
+            Arg.Is<IReadOnlyDictionary<string, string>>(setValues =>
+                setValues.ContainsKey(WorkloadTenantValueKeys.ImagePrivateRegistryKey) &&
+                setValues[WorkloadTenantValueKeys.ImagePrivateRegistryKey] == expected),
+            Arg.Any<CancellationToken>());
+
+    [Test]
+    public async Task ListedHostRepositoryInValuesYaml_PassesAnEmptyPrivateRegistry()
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertDeploys(AdapterDto($"image:\n  repository: {HostRepository}\n  tag: \"3.5.106\"\n"));
+
+        await RenderedWithPrivateRegistry(string.Empty);
+        await InstalledWithPrivateRegistry(string.Empty);
+    }
+
+    [Test]
+    public async Task ListedHostRepositoryAsValueOverride_PassesAnEmptyPrivateRegistry()
+    {
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertDeploys(AdapterDto(overrides: Overrides(("image.repository", HostRepository),
+            ("image.tag", "3.5.106"))));
+
+        await RenderedWithPrivateRegistry(string.Empty);
+        await InstalledWithPrivateRegistry(string.Empty);
+    }
+
+    [Test]
+    public async Task HostLessListedRepository_PassesNoPrivateRegistry()
+    {
+        // Regression: a host-less entry keeps the cluster registry the chart or the operator context puts in front.
+        ListImageFor(TenantId);
+        AllowList.ImageRegistries.Add(Acr);
+
+        await AssertDeploys(AdapterDto(overrides: Overrides(("image.repository", ListedRepository))));
+
+        await InstalledWithPrivateRegistry(null);
+    }
+
+    [Test]
+    public async Task HostEntryListedButNotNamed_PassesNoPrivateRegistry()
+    {
+        // The chart's own image stays as it is when the workload does not name the listed host repository.
+        ListHostRepositoryWithBareRegistry();
+
+        await AssertDeploys(AdapterDto("resources:\n  limits:\n    cpu: 500m\n"));
+
+        await InstalledWithPrivateRegistry(null);
+    }
+
+    [Test]
+    public async Task WorkloadWithoutClusterSecrets_GetsNoForcedPrivateRegistry()
+    {
+        ListHostRepositoryWithBareRegistry();
+        var dto = AdapterDto(overrides: Overrides(("image.repository", HostRepository))) with
+        {
+            ReceivesClusterSecrets = false,
+            ChartName = "plain-app",
+        };
+
+        await Assert.That(WorkloadTenantValueKeys.NamesListedHostRepository(dto, Options, AllowList)).IsFalse();
+    }
 }

@@ -172,6 +172,29 @@ internal class HelmRunnerTests
     }
 
     [Test]
+    public async Task UpgradeInstallAsync_EmptySetValue_IsPassedAsAnEmptyAssignment()
+    {
+        // AB#11745: `--set image.privateRegistry=` makes helm render the key as "", over the chart's own default.
+        await _runner.UpgradeInstallAsync("rel", "acme/app", "1.2.3", "octo",
+            valuesFiles: Array.Empty<string>(),
+            setValues: new Dictionary<string, string> { ["image.privateRegistry"] = string.Empty },
+            description: null,
+            CancellationToken.None);
+
+        await _invoker.Received(1).InvokeAsync(
+            Arg.Is<IReadOnlyList<string>>(a =>
+                a.SequenceEqual(new[]
+                {
+                    "upgrade", "--install", "rel", "acme/app",
+                    "--version", "1.2.3",
+                    "--namespace", "octo",
+                    "--rollback-on-failure",
+                    "--set", "image.privateRegistry=",
+                })),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task UpgradeInstallAsync_EmptyVersion_OmitsVersionFlag()
     {
         // System.Communication.MainLatest seeds an empty ChartVersion on dev/test

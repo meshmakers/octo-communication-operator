@@ -422,14 +422,19 @@ the workload for (`WorkloadDeployedDto.TenantId`), compared without case, never 
 every `image.repository` of the workload (in `ValuesYaml` and in ValueOverrides) must be exactly a listed repository,
 and `image.tag` is allowed only next to it and only as a plain tag (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`: no digest,
 no `/`, `:` or `@`). The registry (`image.privateRegistry`), `pullPolicy`, commands, probes and volumes stay refused, so
-the image is always `<cluster registry>/<listed repository>:<plain tag>`. An empty list keeps every image key refused.
+the image is always `<cluster registry>/<listed repository>:<plain tag>`, or `<listed host>/<path>:<plain tag>` for an
+entry with a registry host (below). An empty list keeps every image key refused.
 The start validates the entries: a repository has at least two lower-case path components and a first one without a
-dot or port, so it cannot name a registry host by itself.
+dot or port. Such a host-less entry is judged as before (a first component `localhost` is a known, pre-existing
+limitation).
 
 **Listed repository with a registry host** (AB#11745). A workload whose image lives in a registry other than the
 cluster's (for example a chart that pulls from an internal registry) cannot use `image.privateRegistry`, which stays
 refused. Instead the cluster lists the full repository, `<host>[:port]/<path>`, for its tenant, and the tenant names it
-as `image.repository`. The chart then renders `<host>/<path>:<tag>`, because its `image.privateRegistry` stays empty.
+as `image.repository`. The chart then renders `<host>/<path>:<tag>`: when the workload names such a repository, the
+operator passes `image.privateRegistry` empty with `--set` (`--set image.privateRegistry=`), which beats every values
+file and the chart's own default, so no chart (also one outside octo-helm-core, such as `octo-dilos-adapter`) can put a
+registry in front of the listed host.
 Such an entry is valid only when:
 
 - the host is written in lower case and, normalized like `WorkloadAllowList.NormalizeRegistryEntry` (trailing `/`,

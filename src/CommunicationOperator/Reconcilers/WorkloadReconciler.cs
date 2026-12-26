@@ -525,6 +525,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     setValues[WorkloadContextValuesBuilder.MinimumReadModePath] = minimumReadMode;
                 }
 
+                // AB#11745: a listed repository with its own registry host is the whole image name. --set beats every -f
+                // layer and the chart's own default, so no chart can put a registry in front of the listed host.
+                if (WorkloadTenantValueKeys.NamesListedHostRepository(workload, _options, allowList))
+                {
+                    setValues[WorkloadTenantValueKeys.ImagePrivateRegistryKey] = string.Empty;
+                }
+
                 // The cluster's MCP server allow-list, also when empty: --set beats every -f layer, so neither the
                 // workload's ValuesYaml nor a ValueOverride can name a server that receives the adapter's tokens.
                 var mcpServerAllowList = WorkloadContextValuesBuilder.McpServerAllowList(_options, workload.ChartName);
