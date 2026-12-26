@@ -67,7 +67,9 @@ public class WorkloadAllowListOptions
     /// <summary>
     /// The image repositories a workload that receives cluster secrets may name in its own values (AB#10774), per
     /// tenant: with an entry, <c>image.repository</c> may be exactly that repository and <c>image.tag</c> a plain tag,
-    /// for workloads of that tenant only. The registry (<c>image.privateRegistry</c>) stays the cluster context's.
+    /// for workloads of that tenant only. The registry (<c>image.privateRegistry</c>) stays the cluster context's; a
+    /// repository may carry a registry host only when that host is an <see cref="ImageRegistries" /> entry without a path
+    /// and <c>Operator:ImageRegistry</c> is empty (AB#11745, <see cref="WorkloadAllowListRegistration" />).
     /// Empty by default: every tenant image value is refused. Environment variables
     /// <c>OCTO_WORKLOADALLOWLIST__CLUSTERSECRETTENANTIMAGES__0__TENANTID</c> and <c>…__0__REPOSITORY</c>.
     /// </summary>
@@ -83,7 +85,11 @@ public class WorkloadAllowListTenantImageOptions
     /// </summary>
     public string TenantId { get; set; } = string.Empty;
 
-    /// <summary>Image repository without registry and tag, e.g. <c>meshmakers/fda-seen-adapter</c>; compared exactly.</summary>
+    /// <summary>
+    /// Image repository without tag, e.g. <c>meshmakers/fda-seen-adapter</c>, or with the registry host of a listed bare
+    /// <see cref="WorkloadAllowListOptions.ImageRegistries" /> entry, e.g. <c>registry.example.com/meshmakers/adapter</c>;
+    /// compared exactly.
+    /// </summary>
     public string Repository { get; set; } = string.Empty;
 }
 

@@ -419,7 +419,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             // A workload with cluster secrets sets only the value keys of WorkloadTenantValueKeys, in every mode,
             // before its secrets are appended.
             RefuseDeniedTenantValueKeys(
-                WorkloadTenantValueKeys.Violations(workload, _options, allowList.ClusterSecretTenantImages), workload,
+                WorkloadTenantValueKeys.Violations(workload, _options, allowList), workload,
                 release);
 
             // 0. If the workload opts in, append secret-flagged overrides for
@@ -523,6 +523,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 if (minimumReadMode is not null)
                 {
                     setValues[WorkloadContextValuesBuilder.MinimumReadModePath] = minimumReadMode;
+                }
+
+                // AB#11745: a listed repository with its own registry host is the whole image name. --set beats every -f
+                // layer and the chart's own default, so no chart can put a registry in front of the listed host.
+                if (WorkloadTenantValueKeys.NamesListedHostRepository(workload, _options, allowList))
+                {
+                    setValues[WorkloadTenantValueKeys.ImagePrivateRegistryKey] = string.Empty;
                 }
 
                 // The cluster's MCP server allow-list, also when empty: --set beats every -f layer, so neither the
