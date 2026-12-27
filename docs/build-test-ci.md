@@ -55,7 +55,7 @@ Two reasons for this exact shape:
 
 ## Code quality
 
-`Nullable=enable`, `TreatWarningsAsErrors=true` and `LangVersion=latestmajor` come from `Directory.Build.props`; the target framework is `net10.0`. Both `CommunicationOperator.csproj` and the test project declare the three configurations `Debug`, `Release` and `DebugL` (DebugL pulls Octo packages from the monorepo cache `../nuget/`); `EnablePreviewFeatures=true` is set on both because KubeOps annotations need it.
+`Nullable=enable`, `TreatWarningsAsErrors=true` and `LangVersion=latestmajor` come from `Directory.Build.props`; the target framework is `net11.0`. Both `CommunicationOperator.csproj` and the test project declare the three configurations `Debug`, `Release` and `DebugL` (DebugL pulls Octo packages from the monorepo cache `../nuget/`); `EnablePreviewFeatures=true` is set on both because KubeOps annotations need it.
 
 ## Testing Conventions
 

@@ -129,7 +129,7 @@ Start-Octo -configuration DebugL
 
 (`Start-Octo` defaults to Release; pass `-configuration DebugL` if you built
 that way. The configurations must match — both scripts read binaries from
-`bin/<configuration>/net10.0/`.)
+`bin/<configuration>/net11.0/`.)
 
 Wait until each backend service prints its "Now listening on …" line and
 status is `Running` for every job.

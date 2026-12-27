@@ -6,7 +6,7 @@ $scriptPath = $PSScriptRoot
 
 Write-Host "Starting octo-communication-operator (central mode)" -ForegroundColor Green
 
-$publishVersion = "net10.0"
+$publishVersion = "net11.0"
 $assemblyName = "Meshmakers.Octo.Communication.Operator.dll"
 $binPath = Join-Path $scriptPath "src/CommunicationOperator/bin/$configuration/$publishVersion"
 $assemblyPath = Join-Path $binPath $assemblyName
