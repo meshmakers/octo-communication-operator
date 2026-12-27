@@ -4,7 +4,7 @@ Instructions for coding agents in this repository. Detail lives in `docs/`; read
 
 ## What this repo is
 
-A Kubernetes operator (KubeOps, .NET 10) that reconciles `DeploymentSite` custom resources into Helm
+A Kubernetes operator (KubeOps, .NET 11) that reconciles `DeploymentSite` custom resources into Helm
 releases for mesh Adapters and Applications and talks to the Communication Controller over the SignalR
 `/operatorHub`.
 
@@ -70,7 +70,7 @@ dotnet run --project tests/CommunicationOperator.Tests/CommunicationOperator.Tes
 ```
 
 `dotnet test` runs through Microsoft.Testing.Platform (`global.json` sets
-`"test": { "runner": "Microsoft.Testing.Platform" }`; the VSTest path is rejected on the .NET 10 SDK).
+`"test": { "runner": "Microsoft.Testing.Platform" }`; the VSTest path is rejected since the .NET 10 SDK).
 When you edit a command, pass the project or solution as a flag (`--project` / `--solution`, a positional
 argument is rejected) and put reporter and filter arguments after `--`.
 
