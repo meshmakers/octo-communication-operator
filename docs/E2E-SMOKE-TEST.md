@@ -76,7 +76,7 @@ scope for this runbook.
 | `docker` running | Mongo + RabbitMQ containers |
 | `octo-cli` on PATH | Login + tenant create |
 | `octo-tools` PowerShell modules loaded | `Install-OctoInfrastructure`, `Install-OctoKubernetes`, `Invoke-BuildAll`, `Start-Octo` |
-| `.NET 10 SDK` | Builds and runs all services |
+| `.NET 11 SDK` | Builds and runs all services |
 | Node 22+ and a recent npm | Refinery Studio dev server |
 | `octo-communication-operator`, `octo-communication-controller-services`, `octo-helm-core`, `octo-frontend-refinery-studio`, plus all `octo-*` backend repos checked out under `$rootPath` | Source for build + chart + UI |
 
