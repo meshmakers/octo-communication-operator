@@ -152,6 +152,9 @@ try
     // AB#10577 - one WARN at startup when Operator:TypeRolesMode is set to an unknown value, which the operator takes as
     // Enforce (fail closed). A source guard test pins this call.
     builder.Services.AddTypeRolesModeStartupCheck();
+    // AB#10485 - WARN at startup for an unknown Operator:Ingress:Controller and, under Traefik, for the ingress-nginx
+    // annotations left out of the workloads (the activator's default-backend included). A source guard test pins this call.
+    builder.Services.AddIngressControllerStartupCheck();
     builder.Services.AddOperatorServiceAccountStartupCheck();
     builder.Services.AddSingleton<IServiceClientAccessToken, ServiceClientAccessToken>();
     builder.Services
