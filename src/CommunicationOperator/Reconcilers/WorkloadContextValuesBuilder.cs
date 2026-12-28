@@ -299,9 +299,17 @@ public static class WorkloadContextValuesBuilder
         {
             annotations["cert-manager.io/cluster-issuer"] = ingress.ClusterIssuer!;
         }
+        // AB#10485: under Traefik the ingress-nginx annotations are left out (an nginx proxy-body-size or
+        // configuration-snippet means nothing to Traefik), see IngressDefaultsOptions.Controller.
+        var foreignPrefix = ingress.ForeignAnnotationPrefix();
         foreach (var annotation in ingress.Annotations)
         {
             if (string.IsNullOrWhiteSpace(annotation.Name) || string.IsNullOrWhiteSpace(annotation.Value))
+            {
+                continue;
+            }
+
+            if (foreignPrefix != null && annotation.Name!.Trim().StartsWith(foreignPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
