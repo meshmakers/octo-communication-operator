@@ -672,8 +672,49 @@ public class ClusterSecretsOptions
 /// </summary>
 public class IngressDefaultsOptions
 {
-    /// <summary>Ingress class name (typically <c>nginx</c>).</summary>
+    /// <summary>Annotation prefix of ingress-nginx.</summary>
+    public const string NginxAnnotationPrefix = "nginx.ingress.kubernetes.io/";
+
+    /// <summary>Ingress class name (<c>nginx</c>, <c>traefik</c>).</summary>
     public string? ClassName { get; set; }
+
+    /// <summary>
+    /// The ingress controller the workload Ingresses are written for (AB#10485): <c>nginx</c> or <c>traefik</c>,
+    /// case-insensitive. Empty derives it from <see cref="ClassName"/>: a class name that contains <c>traefik</c>
+    /// means Traefik, any other (or none) means ingress-nginx - the same rule as the octo-mesh chart's
+    /// <c>ingress.controller</c>. With Traefik, ingress-nginx <see cref="Annotations"/> (prefix
+    /// <see cref="NginxAnnotationPrefix"/>) are left out of the workload values, so a cluster that switches the class
+    /// does not carry nginx annotations or configuration snippets into Traefik Ingresses. With ingress-nginx, or any
+    /// other value, every annotation is projected as before AB#10485.
+    /// </summary>
+    public string? Controller { get; set; }
+
+    /// <summary>
+    /// The controller <see cref="Controller"/> and <see cref="ClassName"/> select: <c>nginx</c>, <c>traefik</c>, or
+    /// <c>null</c> for a <see cref="Controller"/> value that names neither.
+    /// </summary>
+    public string? ResolveController()
+    {
+        var controller = Controller?.Trim();
+        if (string.IsNullOrEmpty(controller))
+        {
+            return ClassName?.Contains("traefik", StringComparison.OrdinalIgnoreCase) == true ? "traefik" : "nginx";
+        }
+
+        if (string.Equals(controller, "nginx", StringComparison.OrdinalIgnoreCase))
+        {
+            return "nginx";
+        }
+
+        return string.Equals(controller, "traefik", StringComparison.OrdinalIgnoreCase) ? "traefik" : null;
+    }
+
+    /// <summary>
+    /// The annotation prefix whose <see cref="Annotations"/> are left out of the workload values: the ingress-nginx
+    /// prefix for Traefik, otherwise <c>null</c> (with ingress-nginx, or an unknown <see cref="Controller"/>, every
+    /// annotation is projected exactly as before AB#10485).
+    /// </summary>
+    public string? ForeignAnnotationPrefix() => ResolveController() == "traefik" ? NginxAnnotationPrefix : null;
 
     /// <summary>
     /// cert-manager ClusterIssuer name written into the

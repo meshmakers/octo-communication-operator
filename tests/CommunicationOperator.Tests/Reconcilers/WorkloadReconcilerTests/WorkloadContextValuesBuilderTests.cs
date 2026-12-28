@@ -237,6 +237,68 @@ internal class WorkloadContextValuesBuilderTests
         await Assert.That(yaml!).DoesNotContain("cert-manager.io/cluster-issuer");
     }
 
+    private static IngressDefaultsOptions IngressWithMixedAnnotations(string? className, string? controller = null) => new()
+    {
+        ClassName = className,
+        Controller = controller,
+        ClusterIssuer = "mm-cloud-issuer",
+        Annotations =
+        [
+            new IngressAnnotationOption { Name = "nginx.ingress.kubernetes.io/proxy-body-size", Value = "25m" },
+            new IngressAnnotationOption { Name = " NGINX.ingress.kubernetes.io/configuration-snippet", Value = "x" },
+            new IngressAnnotationOption { Name = "traefik.ingress.kubernetes.io/router.middlewares", Value = "octo-limit@kubernetescrd" },
+        ],
+    };
+
+    [Test]
+    [Arguments("traefik", null)]
+    [Arguments("traefik-canary", null)]
+    [Arguments("public", "traefik")]
+    [Arguments("public", " Traefik ")]
+    public async Task Build_IngressTraefik_LeavesOutNginxAnnotations(string className, string? controller)
+    {
+        // AB#10485: a Traefik class (or Controller=traefik) never carries ingress-nginx annotations or snippets.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions { Ingress = IngressWithMixedAnnotations(className, controller) });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).Contains($"\"className\": \"{className}\"");
+        await Assert.That(yaml!).DoesNotContain("nginx.ingress.kubernetes.io");
+        await Assert.That(yaml!).DoesNotContain("configuration-snippet");
+        await Assert.That(yaml!).Contains("\"traefik.ingress.kubernetes.io/router.middlewares\": \"octo-limit@kubernetescrd\"");
+        await Assert.That(yaml!).Contains("\"cert-manager.io/cluster-issuer\": \"mm-cloud-issuer\"");
+    }
+
+    [Test]
+    [Arguments("nginx", null)]
+    [Arguments(null, null)]
+    [Arguments("traefik", "nginx")]
+    [Arguments("traefik", "haproxy")]
+    public async Task Build_IngressNginxOrUnknownController_ProjectsEveryAnnotation(string? className, string? controller)
+    {
+        // AB#10485: ingress-nginx (default) and an unknown Controller keep the behaviour from before: all annotations.
+        var yaml = WorkloadContextValuesBuilder.Build(new OperatorOptions { Ingress = IngressWithMixedAnnotations(className, controller) });
+
+        await Assert.That(yaml).IsNotNull();
+        await Assert.That(yaml!).Contains("\"nginx.ingress.kubernetes.io/proxy-body-size\": \"25m\"");
+        await Assert.That(yaml!).Contains("configuration-snippet");
+        await Assert.That(yaml!).Contains("\"traefik.ingress.kubernetes.io/router.middlewares\": \"octo-limit@kubernetescrd\"");
+    }
+
+    [Test]
+    [Arguments(null, null, "nginx")]
+    [Arguments("nginx", null, "nginx")]
+    [Arguments("Traefik", null, "traefik")]
+    [Arguments("my-traefik-class", "", "traefik")]
+    [Arguments("traefik", "NGINX", "nginx")]
+    [Arguments("nginx", "traefik", "traefik")]
+    [Arguments("nginx", "traefk", null)]
+    public async Task ResolveController_DerivesFromClassNameUnlessSet(string? className, string? controller, string? expected)
+    {
+        var options = new IngressDefaultsOptions { ClassName = className, Controller = controller };
+
+        await Assert.That(options.ResolveController()).IsEqualTo(expected);
+    }
+
     [Test]
     public async Task Build_NullTls_DoesNotEmitTlsKey()
     {
