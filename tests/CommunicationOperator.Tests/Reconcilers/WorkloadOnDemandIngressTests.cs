@@ -49,6 +49,8 @@ internal class WorkloadOnDemandIngressTests
         metadata:
           name: app
         spec:
+          selector:
+            app: app
           ports:
             - port: 80
         """;
@@ -97,12 +99,17 @@ internal class WorkloadOnDemandIngressTests
         "            pathType: Prefix\n            backend:\n              service:\n                name: app\n" +
         "                port:\n                  number: 80\n" + ReleaseService;
 
-    /// <summary>The Service of the release the Ingress routes its path to (O3).</summary>
-    private const string ReleaseService = "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec: {}\n";
+    /// <summary>The namespace helm installs the release into.</summary>
+    private const string ReleaseNamespace = "octo";
+
+    /// <summary>The Service of the release the Ingress routes its path to (O3), with a selector (O8).</summary>
+    private const string ReleaseService =
+        "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n";
 
     private static IReadOnlyList<string> Judge(string manifest,
         WorkloadOnDemandIngress.Settings? settings = null) =>
-        WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, []), settings ?? Settings);
+        WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, []), settings ?? Settings,
+            ReleaseNamespace);
 
     // ---- settings ----
 
@@ -260,7 +267,7 @@ internal class WorkloadOnDemandIngressTests
         }
 
         return WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
-            WorkloadOnDemandIngress.Resolve(options.Ingress));
+            WorkloadOnDemandIngress.Resolve(options.Ingress), ReleaseNamespace);
     }
 
     private static ValueOverrideDto Override(string path, string value, bool isSecret = false) =>
@@ -439,7 +446,7 @@ internal class WorkloadOnDemandIngressTests
     public async Task O11_AnOnDemandIngress_WithoutTheClustersSettings_IsRefused()
     {
         var violations = WorkloadOnDemandIngress.Violations(
-            new HelmRenderedRelease("1.0.0", OnDemandIngress(string.Empty), []), null);
+            new HelmRenderedRelease("1.0.0", OnDemandIngress(string.Empty), []), null, ReleaseNamespace);
 
         await Assert.That(violations).HasSingleItem();
     }
@@ -462,7 +469,8 @@ internal class WorkloadOnDemandIngressTests
         var traefik = OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: http://x\n", className: "traefik");
 
         await Assert.That(Judge(traefik)).IsEmpty();
-        await Assert.That(WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", traefik, []), null))
+        await Assert.That(WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", traefik, []), null,
+                ReleaseNamespace))
             .IsEmpty();
     }
 
@@ -477,7 +485,7 @@ internal class WorkloadOnDemandIngressTests
                 ["pre-install"])]);
 
         await Assert.That(Judge(list)).HasSingleItem();
-        await Assert.That(WorkloadOnDemandIngress.Violations(hook, Settings)).HasSingleItem();
+        await Assert.That(WorkloadOnDemandIngress.Violations(hook, Settings, ReleaseNamespace)).HasSingleItem();
     }
 
     /// <summary>O12: on ingress-nginx nothing is pinned and the fingerprint keeps its value.</summary>
@@ -569,7 +577,7 @@ internal class WorkloadOnDemandIngressTests
             .Replace(ReleaseService, ReleaseService.Replace("  name: app\n", "  name: app\n  namespace: platform\n"));
         var sameNamespace = otherNamespace.Replace("namespace: platform", "namespace: octo");
 
-        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings)).HasSingleItem();
+        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings, ReleaseNamespace)).HasSingleItem();
         await Assert.That(Judge(otherNamespace)).HasSingleItem();
         await Assert.That(Judge(sameNamespace)).IsEmpty();
     }
