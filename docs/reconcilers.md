@@ -97,7 +97,8 @@ the `WorkloadReconciler` over the `helm` CLI.
         the chart's own `values.yaml` (`helm show values` of the pulled
         archive) sets. Written again whenever the archive changes.
         `WorkloadOnDemandIngress.Violations` then judges the dry-run manifest
-        and refuses what the pin cannot remove (see
+        and refuses what the pin cannot remove, and every path backend that
+        names no Service of the release's own manifest or the activator (see
         [configuration](configuration.md), `Ingress.OnDemand`).
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the
