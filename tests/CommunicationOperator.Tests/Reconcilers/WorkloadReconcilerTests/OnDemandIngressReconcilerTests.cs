@@ -379,6 +379,38 @@ internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
         await Installed();
     }
 
+    /// <summary>
+    ///     O8 in a hook (Kassandra round 1): the manifest renders the path's selector Service, and a hook renders a Service
+    ///     of the same name of type ExternalName or without a selector, which helm puts in its place (before-hook-creation
+    ///     deletes by name). Every hook Service of a release with an octo-ondemand Ingress is refused.
+    /// </summary>
+    [Test]
+    [Arguments("spec:\n  type: ExternalName\n  externalName: octo-mesh-identity-services.octo.svc.cluster.local\n")]
+    [Arguments("spec:\n  ports:\n    - port: 80\n")]
+    public async Task O8_AHookServiceReplacingThePathService_IsRefused(string spec)
+    {
+        DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3", Deployment() + Ingress(),
+            [new HelmRenderedHook("templates/swap.yaml", ServiceWith(spec).TrimStart('-', '\n'), ["post-install"])]));
+
+        var message = await RefusedBeforeSecretAndInstall(Dto(), "cluster.local");
+
+        await Assert.That(message).Contains("is a Service in a hook of a release with an octo-ondemand Ingress");
+    }
+
+    /// <summary>O7: the plain YAML null forms of metadata.namespace are unset, i.e. the release namespace (Kassandra round 1).</summary>
+    [Test]
+    [Arguments("~")]
+    [Arguments("null")]
+    public async Task O7_APlainYamlNullNamespace_IsTheReleaseNamespace_AndInstalls(string nullForm)
+    {
+        DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3",
+            Deployment() + Ingress(ingressNamespace: nullForm, service: ServiceWith(Selector, ns: nullForm)), []));
+
+        await Reconciler.DeployAsync(Dto(), CancellationToken.None);
+
+        await Installed();
+    }
+
     // ---- O9: only apiVersion v1, kind Service ----
 
     /// <summary>O9: a custom resource of kind Service (non-v1 apiVersion) does not satisfy the own-release check.</summary>

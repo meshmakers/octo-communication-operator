@@ -194,7 +194,9 @@ public static class WorkloadOnDemandIngress
         // The Services a path backend may name: those of the release's manifest. A hook's Service is not counted, as
         // helm deletes it by its hook policy and the Ingress would then route to whatever takes the name.
         var releaseServices = ServiceNames(roots, releaseNamespace);
-        roots.AddRange(WorkloadSecretReferences.HookDocuments(rendered, violations));
+        var hookRoots = WorkloadSecretReferences.HookDocuments(rendered, violations).ToList();
+        var hookObjects = hookRoots.SelectMany(RenderedManifestDocuments.CreatedObjects).ToList();
+        roots.AddRange(hookRoots);
         var objects = roots.SelectMany(RenderedManifestDocuments.CreatedObjects).ToList();
         foreach (var obj in objects)
         {
@@ -218,6 +220,16 @@ public static class WorkloadOnDemandIngress
             {
                 violations.Add($"{Shown(obj)} is rendered by a release with an {ClassName} Ingress, which may not " +
                                "render Endpoints or EndpointSlice objects");
+            }
+
+            // A hook Service replaces a manifest Service of its name (helm deletes a hook object by name before it
+            // creates it), so a hook could swap the path's selector Service for an ExternalName or selectorless one.
+            // Such a release renders no Service in a hook, whatever its apiVersion.
+            foreach (var obj in hookObjects.Where(obj =>
+                         Scalar(obj, "kind") is { } kind && kind.Trim().Equals("Service", StringComparison.OrdinalIgnoreCase)))
+            {
+                violations.Add($"{Shown(obj)} is a Service in a hook of a release with an {ClassName} Ingress, which " +
+                               "may render Services only in its manifest");
             }
         }
 
@@ -459,13 +471,16 @@ public static class WorkloadOnDemandIngress
 
     /// <summary>
     ///     The namespace an object lands in: its explicit <c>metadata.namespace</c>, or the release namespace when it has
-    ///     none (an empty value too, as helm and the API server treat it). A namespace that is no text resolves to no
+    ///     none (an empty value or a plain YAML null too, as helm and the API server treat it). A namespace that is no text resolves to no
     ///     namespace, so it never equals the release namespace (fail closed).
     /// </summary>
     private static string? ResolvedNamespace(YamlNode? namespaceNode, string releaseNamespace) => namespaceNode switch
     {
         null => releaseNamespace,
         YamlScalarNode { Value: var value } when string.IsNullOrEmpty(value) => releaseNamespace,
+        // The plain YAML null forms (namespace: ~, namespace: null) are unset too; a quoted "null" is a name.
+        YamlScalarNode { Style: YamlDotNet.Core.ScalarStyle.Plain, Value: "~" or "null" or "Null" or "NULL" } =>
+            releaseNamespace,
         YamlScalarNode { Value: var value } => value,
         _ => null,
     };

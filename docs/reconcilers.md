@@ -102,7 +102,8 @@ the `WorkloadReconciler` over the `helm` CLI.
         in the Ingress' namespace (a missing namespace is the release
         namespace; an Ingress in another namespace is refused), or a Service
         without a selector or of type `ExternalName`; a release with an
-        `octo-ondemand` Ingress renders no `Endpoints`/`EndpointSlice` (see
+        `octo-ondemand` Ingress renders no `Endpoints`/`EndpointSlice` and no
+        Service in a hook (see
         [configuration](configuration.md), `Ingress.OnDemand`).
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the

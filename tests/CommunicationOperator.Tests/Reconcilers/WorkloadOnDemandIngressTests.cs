@@ -481,7 +481,8 @@ internal class WorkloadOnDemandIngressTests
             .Replace("\n", "\n    ");
         var list = "apiVersion: v1\nkind: List\nitems:\n  - " + item.TrimEnd() + "\n" + ReleaseService;
         var hook = new HelmRenderedRelease("1.0.0", ReleaseService.TrimStart('-', '\n'),
-            [new HelmRenderedHook("templates/hook.yaml", OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: x\n"),
+            [new HelmRenderedHook("templates/hook.yaml",
+                OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: x\n").Replace(ReleaseService, string.Empty),
                 ["pre-install"])]);
 
         await Assert.That(Judge(list)).HasSingleItem();
@@ -577,7 +578,9 @@ internal class WorkloadOnDemandIngressTests
             .Replace(ReleaseService, ReleaseService.Replace("  name: app\n", "  name: app\n  namespace: platform\n"));
         var sameNamespace = otherNamespace.Replace("namespace: platform", "namespace: octo");
 
-        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings, ReleaseNamespace)).HasSingleItem();
+        // The path names no manifest Service, and the hook Service itself is refused (Kassandra round 1, O8).
+        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings, ReleaseNamespace).Count)
+            .IsEqualTo(2);
         await Assert.That(Judge(otherNamespace)).HasSingleItem();
         await Assert.That(Judge(sameNamespace)).IsEmpty();
     }

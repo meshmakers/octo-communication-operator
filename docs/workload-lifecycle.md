@@ -270,7 +270,9 @@ the Service alike: an `octo-ondemand` Ingress in another namespace is refused, a
 counts only in the Ingress' namespace. Only an `apiVersion: v1`, `kind: Service` object counts as a
 Service, and the one a path names must have a selector and must not be of type `ExternalName`; a
 release with an `octo-ondemand` Ingress may render no `Endpoints` or `EndpointSlice` object (manifest
-or hook, any apiVersion). Workloads without an `octo-ondemand` Ingress are not affected. The chart's
+or hook, any apiVersion) and no Service in a hook (a hook Service replaces the manifest Service of its
+name). Workloads without an `octo-ondemand` Ingress are not affected; an EndpointSlice another release
+renders for the Service's name is not seen by this per-release check. The chart's
 ValidatingAdmissionPolicy refuses a path to the activator Service and to
 `operator.ingress.onDemand.platformServices` server-side. Without the setting the
 activator's annotation is left out under Traefik, a hibernated workload answers Traefik's 503 until
