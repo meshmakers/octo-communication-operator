@@ -630,7 +630,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // AB#10485: every Ingress of class octo-ondemand carries exactly the pinned activator annotations, on every
                 // cluster (without the activator under Traefik none may use the class); an IngressClass of the activator
                 // is never a workload's.
-                RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand), workload, release);
+                RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand, ns), workload, release);
 
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).

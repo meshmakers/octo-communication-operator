@@ -264,7 +264,15 @@ Ingress may carry only those four; any other annotation of that kind from a work
 the deploy (`WorkloadOnDemandIngressException`, the running revision stays). Its paths
 (`spec.rules[].http.paths[].backend.service.name`) may name only a Service the same release renders
 in its manifest (not a hook's), never the activator Service, a platform Service or another release's;
-a path without a Service name and rules or paths that are no list are refused too. The chart's
+a path without a Service name and rules or paths that are no list are refused too. A missing
+`metadata.namespace` means the release namespace (the one helm installs into), on the Ingress and on
+the Service alike: an `octo-ondemand` Ingress in another namespace is refused, and a path Service
+counts only in the Ingress' namespace. Only an `apiVersion: v1`, `kind: Service` object counts as a
+Service, and the one a path names must have a selector and must not be of type `ExternalName`; a
+release with an `octo-ondemand` Ingress may render no `Endpoints` or `EndpointSlice` object (manifest
+or hook, any apiVersion) and no Service in a hook (a hook Service replaces the manifest Service of its
+name). Workloads without an `octo-ondemand` Ingress are not affected; an EndpointSlice another release
+renders for the Service's name is not seen by this per-release check. The chart's
 ValidatingAdmissionPolicy refuses a path to the activator Service and to
 `operator.ingress.onDemand.platformServices` server-side. Without the setting the
 activator's annotation is left out under Traefik, a hibernated workload answers Traefik's 503 until
@@ -272,7 +280,8 @@ it is scaled up another way, and the operator logs a WARN at startup.
 
 Tests: `Reconcilers/WorkloadOnDemandIngressTests` (abuse cases O1-O13 of AB#10485 and the path
 backends O3, partly with the real helm binary), `Reconcilers/WorkloadReconcilerTests/OnDemandIngressReconcilerTests`
-(through `DeployAsync`: a violating workload is refused before the operator Secret and `helm upgrade`;
+(through `DeployAsync`: a violating workload is refused before the operator Secret and `helm upgrade`,
+including the namespace, Service type, selector, Endpoints and apiVersion cases O7-O9 of AB#11451;
 `values-ondemand.yaml` is the last values file of every dry run, also after the MCP allow-list
 re-pull, and of the install), `Services/IngressControllerStartupCheckTests`.
 

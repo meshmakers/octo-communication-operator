@@ -98,7 +98,12 @@ the `WorkloadReconciler` over the `helm` CLI.
         archive) sets. Written again whenever the archive changes.
         `WorkloadOnDemandIngress.Violations` then judges the dry-run manifest
         and refuses what the pin cannot remove, and every path backend that
-        names no Service of the release's own manifest or the activator (see
+        names the activator or no `v1` Service of the release's own manifest
+        in the Ingress' namespace (a missing namespace is the release
+        namespace; an Ingress in another namespace is refused), or a Service
+        without a selector or of type `ExternalName`; a release with an
+        `octo-ondemand` Ingress renders no `Endpoints`/`EndpointSlice` and no
+        Service in a hook (see
         [configuration](configuration.md), `Ingress.OnDemand`).
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the
