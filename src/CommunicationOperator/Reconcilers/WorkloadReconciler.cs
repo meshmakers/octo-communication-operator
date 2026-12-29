@@ -629,8 +629,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
                 // AB#10485: every Ingress of class octo-ondemand carries exactly the pinned activator annotations, on every
                 // cluster (without the activator under Traefik none may use the class); an IngressClass of the activator
-                // is never a workload's.
-                RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand, ns), workload, release);
+                // is never a workload's. For every release: no Endpoints or EndpointSlice, and no other release's
+                // app.kubernetes.io/instance value (O10, O11).
+                RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand, ns, release), workload, release);
 
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).
@@ -974,7 +975,9 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             $"The octo-ondemand Ingress check refused the deploy of '{workload.WorkloadName}': {violationText}. An " +
             $"Ingress of class {WorkloadOnDemandIngress.ClassName} carries only the activator default-backend and the " +
             "cluster's timeouts and body size; remove the other nginx.ingress.kubernetes.io/*, " +
-            "traefik.ingress.kubernetes.io/* and kubernetes.io/ingress.class annotations from the workload's values.");
+            "traefik.ingress.kubernetes.io/* and kubernetes.io/ingress.class annotations from the workload's values. " +
+            "No workload renders Endpoints or EndpointSlice objects or labels its objects with another release's " +
+            $"{WorkloadOnDemandIngress.InstanceLabel}.");
     }
 
     private void RefuseForeignServiceAccounts(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

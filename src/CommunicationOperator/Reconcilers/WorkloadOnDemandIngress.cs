@@ -16,8 +16,10 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     change its class, backend or annotations. Its path backends name only Services the same release renders, never
 ///     the activator Service, a Service of another release or one of the platform. A missing namespace on either side
 ///     means the release namespace; the Ingress lies in the release namespace, and so does every Service it names. Such a
-///     Service is a <c>v1</c> Service with a selector and not of type <c>ExternalName</c>, and the release renders no
-///     Endpoints or EndpointSlice objects that could point it elsewhere.
+///     Service is a <c>v1</c> Service with a selector that carries <c>app.kubernetes.io/instance</c> with the release
+///     name, and not of type <c>ExternalName</c>. No release - with or without such an Ingress - renders Endpoints or
+///     EndpointSlice objects that could point a Service elsewhere, or claims another release's instance value for its
+///     pods (O10, O11).
 ///     <list type="number">
 ///         <item>
 ///             <see cref="PinnedValuesYaml" />: a values file the operator applies after the workload's ValuesYaml and
@@ -61,6 +63,15 @@ public static class WorkloadOnDemandIngress
     private static readonly Regex ServiceName = new("^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$", RegexOptions.CultureInvariant);
     private static readonly Regex Seconds = new("^[1-9][0-9]{0,4}$", RegexOptions.CultureInvariant);
     private static readonly Regex BodySize = new("^[1-9][0-9]{0,5}[kmg]?$", RegexOptions.CultureInvariant);
+
+    /// <summary>The label a release's pods and its path Services' selectors carry with the release name.</summary>
+    public const string InstanceLabel = "app.kubernetes.io/instance";
+
+    /// <summary>
+    ///     The shape of a release name of this operator, <c>{tenant}-{workloadRtId}</c> with the 24 hex digits of the
+    ///     runtime id (<see cref="WorkloadReconciler" /> ReleaseName). A name truncated to helm's limit has another shape.
+    /// </summary>
+    private static readonly Regex ReleaseShape = new("^[a-z0-9][-a-z0-9]*-[0-9a-f]{24}$", RegexOptions.CultureInvariant);
 
     /// <summary>The pinned annotations of an <see cref="ClassName" /> Ingress, by name.</summary>
     public sealed record Settings(string ActivatorService, string ReadTimeout, string SendTimeout, string BodySize)
@@ -180,10 +191,15 @@ public static class WorkloadOnDemandIngress
     ///     The namespace helm installs the release into (<c>-n</c>): an object without <c>metadata.namespace</c> lands
     ///     there (O7).
     /// </param>
+    /// <param name="release">
+    ///     The helm release name (<c>{tenant}-{workloadRtId}</c>): the <c>app.kubernetes.io/instance</c> value a path
+    ///     Service selects on and the only release-shaped instance value the release's objects may carry (O11).
+    /// </param>
     public static IReadOnlyList<string> Violations(HelmRenderedRelease? rendered, Settings? settings,
-        string releaseNamespace)
+        string releaseNamespace, string release)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(releaseNamespace);
+        ArgumentException.ThrowIfNullOrWhiteSpace(release);
         var violations = new List<string>();
         if (rendered is null)
         {
@@ -193,7 +209,7 @@ public static class WorkloadOnDemandIngress
         var roots = WorkloadSecretReferences.Documents(rendered.Manifest, "the rendered manifest", violations);
         // The Services a path backend may name: those of the release's manifest. A hook's Service is not counted, as
         // helm deletes it by its hook policy and the Ingress would then route to whatever takes the name.
-        var releaseServices = ServiceNames(roots, releaseNamespace);
+        var releaseServices = ServiceNames(roots, releaseNamespace, release);
         var hookRoots = WorkloadSecretReferences.HookDocuments(rendered, violations).ToList();
         var hookObjects = hookRoots.SelectMany(RenderedManifestDocuments.CreatedObjects).ToList();
         roots.AddRange(hookRoots);
@@ -203,7 +219,7 @@ public static class WorkloadOnDemandIngress
             switch (Scalar(obj, "kind"))
             {
                 case "Ingress":
-                    violations.AddRange(IngressViolations(obj, settings, releaseNamespace, releaseServices));
+                    violations.AddRange(IngressViolations(obj, settings, releaseNamespace, release, releaseServices));
                     break;
                 case "IngressClass":
                     violations.AddRange(IngressClassViolations(obj));
@@ -211,17 +227,21 @@ public static class WorkloadOnDemandIngress
             }
         }
 
-        // O8: a release with an octo-ondemand Ingress renders no Endpoints or EndpointSlice, in the manifest or in a
-        // hook, whatever its apiVersion: one could add addresses to a Service the path names (a selectorless one, or
-        // next to the slices of a selector Service) and route the path to a platform or foreign workload.
+        // O8/O10: no release renders Endpoints or an EndpointSlice, in the manifest or in a hook, whatever its
+        // apiVersion and whether or not it has an octo-ondemand Ingress itself. An EndpointSlice labelled
+        // kubernetes.io/service-name: <a Service of another release> adds addresses to that Service, so a second release
+        // in the same site namespace could route the on-demand path of the first one to a platform or foreign workload.
+        foreach (var obj in objects.Where(obj => IsEndpointsKind(Scalar(obj, "kind"))))
+        {
+            violations.Add($"{Shown(obj)} is an Endpoints or EndpointSlice object, which no workload may render");
+        }
+
+        // O11: no release claims the app.kubernetes.io/instance value of another release, so the pods of a path
+        // Service, which selects on its own release's value, are always that release's.
+        violations.AddRange(ForeignInstanceViolations(objects, release));
+
         if (objects.Any(obj => Scalar(obj, "kind") == "Ingress" && UsesOnDemandClass(obj)))
         {
-            foreach (var obj in objects.Where(obj => IsEndpointsKind(Scalar(obj, "kind"))))
-            {
-                violations.Add($"{Shown(obj)} is rendered by a release with an {ClassName} Ingress, which may not " +
-                               "render Endpoints or EndpointSlice objects");
-            }
-
             // A hook Service replaces a manifest Service of its name (helm deletes a hook object by name before it
             // creates it), so a hook could swap the path's selector Service for an ExternalName or selectorless one.
             // Such a release renders no Service in a hook, whatever its apiVersion.
@@ -234,6 +254,39 @@ public static class WorkloadOnDemandIngress
         }
 
         return violations;
+    }
+
+    /// <summary>
+    ///     O11: every map key <see cref="InstanceLabel" /> anywhere in the release's objects (pod and pod-template labels,
+    ///     selectors) whose value has the shape of a release name (<see cref="ReleaseShape" />) is the release's own name
+    ///     or begins with it and a hyphen. Other values (a chart's <c>fullnameOverride</c>, the platform's release names)
+    ///     cannot be a release of this operator and pass; a value that is no text is refused (fail closed). Values come
+    ///     from workload values and are not quoted.
+    /// </summary>
+    private static IEnumerable<string> ForeignInstanceViolations(IEnumerable<YamlMappingNode> objects, string release)
+    {
+        foreach (var obj in objects)
+        {
+            foreach (var mapping in RenderedManifestTrees.Mappings(obj))
+            {
+                if (Child(mapping, InstanceLabel) is not { } value)
+                {
+                    continue;
+                }
+
+                if (value is not YamlScalarNode { Value: var text })
+                {
+                    yield return $"{Shown(obj)} carries {InstanceLabel} with a value that is no text";
+                    continue;
+                }
+
+                if (text is not null && ReleaseShape.IsMatch(text) && text != release &&
+                    !text.StartsWith(release + "-", StringComparison.Ordinal))
+                {
+                    yield return $"{Shown(obj)} carries {InstanceLabel} with the name of another release";
+                }
+            }
+        }
     }
 
     private static bool IsEndpointsKind(string? kind) =>
@@ -257,7 +310,7 @@ public static class WorkloadOnDemandIngress
     }
 
     private static IEnumerable<string> IngressViolations(YamlMappingNode ingress, Settings? settings,
-        string releaseNamespace, IReadOnlyCollection<RenderedService> releaseServices)
+        string releaseNamespace, string release, IReadOnlyCollection<RenderedService> releaseServices)
     {
         var name = Shown(ingress);
         var metadata = Child(ingress, "metadata") as YamlMappingNode;
@@ -298,6 +351,14 @@ public static class WorkloadOnDemandIngress
         if (ingressNamespace != releaseNamespace)
         {
             yield return $"{name} is rendered in another namespace than the release";
+        }
+
+        // O11: a release whose name lost the shape of {tenant}-{workloadRtId} (truncated to helm's limit) is not
+        // protected by the instance rule of every other release, so it may not use the class (fail closed).
+        if (!ReleaseShape.IsMatch(release))
+        {
+            yield return $"{name} belongs to a release whose name is not of the form <tenant>-<workload id> " +
+                         "(truncated), which may not use the class";
         }
 
         var pinned = settings.PinnedAnnotations;
@@ -362,7 +423,8 @@ public static class WorkloadOnDemandIngress
     ///     <c>backend.service.name</c>, and never the activator Service. Anything else - a Service of another release, of
     ///     the platform, a path without a Service, a structure that is no list or map - is refused (fail closed). The
     ///     Service counts only in the Ingress's resolved namespace (O7), and only as a <c>v1</c> Service with a selector
-    ///     that is not of type <c>ExternalName</c> (O8, O9); every Service of that name and namespace must qualify.
+    ///     that is not of type <c>ExternalName</c> (O8, O9) and that selects on the release's instance value (O11); every
+    ///     Service of that name and namespace must qualify (O12).
     /// </summary>
     private static IEnumerable<string> PathBackendViolations(string name, YamlMappingNode? spec,
         string? ingressNamespace, Settings settings, IReadOnlyCollection<RenderedService> releaseServices)
@@ -435,6 +497,13 @@ public static class WorkloadOnDemandIngress
                 {
                     yield return $"{name} routes a path to a Service without a selector";
                 }
+                else if (matches.Any(rendered => !rendered.SelectsOwnInstance))
+                {
+                    // O11: a selector without the release's instance value could match pods of another release or of
+                    // the platform in the shared site namespace.
+                    yield return $"{name} routes a path to a Service whose selector does not carry {InstanceLabel} " +
+                                 "with the release name";
+                }
             }
         }
     }
@@ -444,7 +513,8 @@ public static class WorkloadOnDemandIngress
     ///     resource of kind Service is none), each with its resolved namespace (O7), its type and whether it has a
     ///     selector (O8).
     /// </summary>
-    private static List<RenderedService> ServiceNames(IEnumerable<YamlNode> roots, string releaseNamespace)
+    private static List<RenderedService> ServiceNames(IEnumerable<YamlNode> roots, string releaseNamespace,
+        string release)
     {
         var services = new List<RenderedService>();
         foreach (var obj in roots.SelectMany(RenderedManifestDocuments.CreatedObjects))
@@ -462,7 +532,9 @@ public static class WorkloadOnDemandIngress
                     IsExternalName: type is not null &&
                                     (type is not YamlScalarNode { Value: { } typeText } ||
                                      typeText.Trim().Equals("ExternalName", StringComparison.OrdinalIgnoreCase)),
-                    HasSelector: selector is YamlMappingNode { Children.Count: > 0 }));
+                    HasSelector: selector is YamlMappingNode { Children.Count: > 0 },
+                    SelectsOwnInstance: selector is YamlMappingNode selectorMapping &&
+                                        Scalar(selectorMapping, InstanceLabel) == release));
             }
         }
 
@@ -486,7 +558,8 @@ public static class WorkloadOnDemandIngress
     };
 
     /// <summary>A v1 Service of the release's manifest, for the path backend check.</summary>
-    private sealed record RenderedService(string? Namespace, string Name, bool IsExternalName, bool HasSelector);
+    private sealed record RenderedService(string? Namespace, string Name, bool IsExternalName, bool HasSelector,
+        bool SelectsOwnInstance);
 
     private static IEnumerable<string> IngressClassViolations(YamlMappingNode ingressClass)
     {

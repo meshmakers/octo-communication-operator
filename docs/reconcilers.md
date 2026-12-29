@@ -101,9 +101,12 @@ the `WorkloadReconciler` over the `helm` CLI.
         names the activator or no `v1` Service of the release's own manifest
         in the Ingress' namespace (a missing namespace is the release
         namespace; an Ingress in another namespace is refused), or a Service
-        without a selector or of type `ExternalName`; a release with an
-        `octo-ondemand` Ingress renders no `Endpoints`/`EndpointSlice` and no
-        Service in a hook (see
+        without a selector, without `app.kubernetes.io/instance: <release>`
+        in its selector, or of type `ExternalName`; a release with an
+        `octo-ondemand` Ingress renders no Service in a hook and has a
+        release name of the form `<tenant>-<24 hex>`. Every release renders
+        no `Endpoints`/`EndpointSlice` and no release-shaped
+        `app.kubernetes.io/instance` value of another release (see
         [configuration](configuration.md), `Ingress.OnDemand`).
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the

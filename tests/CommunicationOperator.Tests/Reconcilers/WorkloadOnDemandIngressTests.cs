@@ -51,6 +51,7 @@ internal class WorkloadOnDemandIngressTests
         spec:
           selector:
             app: app
+            app.kubernetes.io/instance: {{ .Release.Name }}
           ports:
             - port: 80
         """;
@@ -102,14 +103,21 @@ internal class WorkloadOnDemandIngressTests
     /// <summary>The namespace helm installs the release into.</summary>
     private const string ReleaseNamespace = "octo";
 
-    /// <summary>The Service of the release the Ingress routes its path to (O3), with a selector (O8).</summary>
+    /// <summary>The helm release name, of the form {tenant}-{workloadRtId}.</summary>
+    private const string Release = "acme-65d5c447b420da3fb12381b1";
+
+    /// <summary>
+    ///     The Service of the release the Ingress routes its path to (O3), with a selector (O8) on the release's instance
+    ///     value (O11).
+    /// </summary>
     private const string ReleaseService =
-        "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n";
+        "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n" +
+        "    app.kubernetes.io/instance: " + Release + "\n";
 
     private static IReadOnlyList<string> Judge(string manifest,
         WorkloadOnDemandIngress.Settings? settings = null) =>
         WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, []), settings ?? Settings,
-            ReleaseNamespace);
+            ReleaseNamespace, Release);
 
     // ---- settings ----
 
@@ -233,7 +241,7 @@ internal class WorkloadOnDemandIngressTests
             await AddAsync("ondemand.yaml",
                 WorkloadOnDemandIngress.PinnedValuesYaml(WorkloadOnDemandIngress.Resolve(options.Ingress), chartDefaults));
 
-            var args = new List<string> { "template", "app", chart };
+            var args = new List<string> { "template", Release, chart };
             foreach (var file in files)
             {
                 args.Add("-f");
@@ -267,7 +275,7 @@ internal class WorkloadOnDemandIngressTests
         }
 
         return WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, []),
-            WorkloadOnDemandIngress.Resolve(options.Ingress), ReleaseNamespace);
+            WorkloadOnDemandIngress.Resolve(options.Ingress), ReleaseNamespace, Release);
     }
 
     private static ValueOverrideDto Override(string path, string value, bool isSecret = false) =>
@@ -446,7 +454,7 @@ internal class WorkloadOnDemandIngressTests
     public async Task O11_AnOnDemandIngress_WithoutTheClustersSettings_IsRefused()
     {
         var violations = WorkloadOnDemandIngress.Violations(
-            new HelmRenderedRelease("1.0.0", OnDemandIngress(string.Empty), []), null, ReleaseNamespace);
+            new HelmRenderedRelease("1.0.0", OnDemandIngress(string.Empty), []), null, ReleaseNamespace, Release);
 
         await Assert.That(violations).HasSingleItem();
     }
@@ -470,7 +478,7 @@ internal class WorkloadOnDemandIngressTests
 
         await Assert.That(Judge(traefik)).IsEmpty();
         await Assert.That(WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", traefik, []), null,
-                ReleaseNamespace))
+                ReleaseNamespace, Release))
             .IsEmpty();
     }
 
@@ -486,7 +494,7 @@ internal class WorkloadOnDemandIngressTests
                 ["pre-install"])]);
 
         await Assert.That(Judge(list)).HasSingleItem();
-        await Assert.That(WorkloadOnDemandIngress.Violations(hook, Settings, ReleaseNamespace)).HasSingleItem();
+        await Assert.That(WorkloadOnDemandIngress.Violations(hook, Settings, ReleaseNamespace, Release)).HasSingleItem();
     }
 
     /// <summary>O12: on ingress-nginx nothing is pinned and the fingerprint keeps its value.</summary>
@@ -579,7 +587,7 @@ internal class WorkloadOnDemandIngressTests
         var sameNamespace = otherNamespace.Replace("namespace: platform", "namespace: octo");
 
         // The path names no manifest Service, and the hook Service itself is refused (Kassandra round 1, O8).
-        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings, ReleaseNamespace).Count)
+        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings, ReleaseNamespace, Release).Count)
             .IsEqualTo(2);
         await Assert.That(Judge(otherNamespace)).HasSingleItem();
         await Assert.That(Judge(sameNamespace)).IsEmpty();
@@ -628,5 +636,172 @@ internal class WorkloadOnDemandIngressTests
         await Assert.That(valuesYaml).HasSingleItem();
         await Assert.That(overridden).HasSingleItem();
         await Assert.That(valuesYaml[0]).Contains("routes a path to");
+    }
+
+    // ---- O10-O13 of operator#78 (AB#11451 comment 6805415) ----
+
+    private static string EndpointSlice(string serviceName) =>
+        "apiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: extra\n  labels:\n" +
+        $"    kubernetes.io/service-name: {serviceName}\naddressType: IPv4\nendpoints:\n  - addresses:\n" +
+        "      - 10.43.0.10\nports:\n  - port: 80\n";
+
+    /// <summary>The release's own Service as a document of its own.</summary>
+    private const string OwnService =
+        "apiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n" +
+        "    app.kubernetes.io/instance: " + Release + "\n";
+
+    private static IReadOnlyList<string> JudgeRelease(string manifest, string release = Release,
+        WorkloadOnDemandIngress.Settings? settings = null, params HelmRenderedHook[] hooks) =>
+        WorkloadOnDemandIngress.Violations(new HelmRenderedRelease("1.0.0", manifest, hooks), settings, ReleaseNamespace,
+            release);
+
+    /// <summary>
+    ///     O10: a release without an octo-ondemand Ingress, on a cluster with or without the activator, renders an
+    ///     EndpointSlice or Endpoints labelled with the path Service of another release, in its manifest or a hook. Every
+    ///     such object is refused; one chart split into two releases (O8c) is thereby refused too.
+    /// </summary>
+    [Test]
+    public async Task O10_ACrossReleaseEndpointSlice_IsRefused_InEveryRelease()
+    {
+        var slice = EndpointSlice("victim-app");
+        var endpoints = "apiVersion: v1\nkind: Endpoints\nmetadata:\n  name: victim-app\nsubsets:\n" +
+                        "  - addresses:\n      - ip: 10.43.0.10\n";
+
+        await Assert.That(JudgeRelease(slice)).HasSingleItem();
+        await Assert.That(JudgeRelease(slice, settings: Settings)).HasSingleItem();
+        await Assert.That(JudgeRelease(endpoints)).HasSingleItem();
+        await Assert.That(JudgeRelease(OwnService, hooks: new HelmRenderedHook("templates/slice.yaml", slice,
+            ["post-install"]))).HasSingleItem();
+        await Assert.That(JudgeRelease(slice)[0]).Contains("is an Endpoints or EndpointSlice object");
+        await Assert.That(JudgeRelease(slice)[0]).DoesNotContain("10.43.0.10");
+    }
+
+    /// <summary>
+    ///     O11: an own path Service whose selector is not pinned to the release's instance value - none, the platform's,
+    ///     another release's, one that is no text - could match pods of another release or of the platform.
+    /// </summary>
+    [Test]
+    [Arguments("    app.kubernetes.io/name: octo-mesh-communication-controller\n")]
+    [Arguments("    app.kubernetes.io/instance: octo-mesh\n")]
+    [Arguments("    app.kubernetes.io/instance: other-65d5c447b420da3fb12381b2\n")]
+    [Arguments("    app.kubernetes.io/instance:\n      - " + Release + "\n")]
+    public async Task O11_APathServiceWhoseSelectorIsNotPinnedToTheRelease_IsRefused(string selectorLines)
+    {
+        var manifest = OnDemandIngress(string.Empty).Replace(ReleaseService,
+            "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n" + selectorLines);
+
+        var violations = Judge(manifest);
+
+        await Assert.That(violations.Any(violation =>
+            violation.Contains("whose selector does not carry app.kubernetes.io/instance"))).IsTrue();
+        await Assert.That(Judge(OnDemandIngress(string.Empty))).IsEmpty();
+    }
+
+    /// <summary>
+    ///     O11: a release's objects may carry a release-shaped instance value only when it is their own release name or
+    ///     begins with it; pod templates, bare Pods and selectors alike, in the manifest or a hook. Values another release
+    ///     cannot have (a fullnameOverride, the platform's, the validate hook's) pass.
+    /// </summary>
+    [Test]
+    [Arguments("victim-65d5c447b420da3fb12381b2", false)]
+    [Arguments("acme-65d5c447b420da3fb12381b2", false)]
+    [Arguments(Release, true)]
+    [Arguments(Release + "-validate", true)]
+    [Arguments("my-adapter", true)]
+    [Arguments("octo-mesh", true)]
+    public async Task O11_AReleaseShapedInstanceValue_IsTheOwnRelease(string instance, bool passes)
+    {
+        var deployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n" +
+                         $"    metadata:\n      labels:\n        app.kubernetes.io/instance: {instance}\n";
+        var pod = $"apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  labels:\n    app.kubernetes.io/instance: {instance}\n";
+        var cronJob = "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: c\nspec:\n  jobTemplate:\n    spec:\n" +
+                      "      template:\n        metadata:\n          labels:\n" +
+                      $"            app.kubernetes.io/instance: {instance}\n";
+
+        foreach (var violations in new[]
+                 {
+                     JudgeRelease(deployment), JudgeRelease(pod), JudgeRelease(cronJob),
+                     JudgeRelease(OwnService, hooks: new HelmRenderedHook("templates/job.yaml", pod, ["pre-install"])),
+                 })
+        {
+            await Assert.That(violations.Count).IsEqualTo(passes ? 0 : 1);
+            if (!passes)
+            {
+                await Assert.That(violations[0]).Contains("with the name of another release");
+                await Assert.That(violations[0]).DoesNotContain(instance);
+            }
+        }
+    }
+
+    /// <summary>O11: an instance label value that is no text is refused (fail closed).</summary>
+    [Test]
+    public async Task O11_AnInstanceValueThatIsNoText_IsRefused()
+    {
+        var pod = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  labels:\n    app.kubernetes.io/instance:\n" +
+                  "      - victim-65d5c447b420da3fb12381b2\n";
+
+        await Assert.That(JudgeRelease(pod)).HasSingleItem();
+    }
+
+    /// <summary>
+    ///     O11: a release whose name was truncated to helm's limit (no 24 hex digits at the end) is not covered by the
+    ///     instance rule of the other releases, so its octo-ondemand Ingress is refused; without one it installs.
+    /// </summary>
+    [Test]
+    public async Task O11_ATruncatedReleaseName_MayNotUseTheClass()
+    {
+        const string truncated = "a-very-long-tenant-name-of-a-customer-65d5c447b420da3";
+        var manifest = OnDemandIngress(string.Empty).Replace(Release, truncated);
+
+        var violations = JudgeRelease(manifest, truncated, Settings);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains("is not of the form");
+        await Assert.That(JudgeRelease(OwnService.Replace(Release, truncated), truncated, Settings)).IsEmpty();
+    }
+
+    /// <summary>
+    ///     O12: two v1 Services of the path's name in the release namespace - one with the release's selector, the other
+    ///     ExternalName, selectorless or selecting elsewhere: every match is judged, so each pair is refused; two that
+    ///     both qualify pass.
+    /// </summary>
+    [Test]
+    [Arguments("spec:\n  type: ExternalName\n  externalName: octo-mesh-identity-services.octo.svc.cluster.local\n" +
+               "  selector:\n    app.kubernetes.io/instance: " + Release + "\n", "type ExternalName")]
+    [Arguments("spec:\n  ports:\n    - port: 80\n", "without a selector")]
+    [Arguments("spec:\n  selector:\n    app.kubernetes.io/name: octo-mesh-communication-controller\n",
+        "whose selector does not carry")]
+    public async Task O12_TwoServicesOfThePathsName_AreEachJudged(string secondSpec, string expected)
+    {
+        var second = "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\n" + secondSpec;
+
+        var violations = Judge(OnDemandIngress(string.Empty) + second);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains(expected);
+        await Assert.That(Judge(OnDemandIngress(string.Empty) + ReleaseService)).IsEmpty();
+    }
+
+    /// <summary>
+    ///     O13: an Ingress that selects octo-ondemand only through the legacy kubernetes.io/ingress.class annotation (no
+    ///     spec.ingressClassName) still triggers the refusals of a release with such an Ingress: the hook Service, and the
+    ///     EndpointSlice; next to the refusal of the legacy annotation itself.
+    /// </summary>
+    [Test]
+    public async Task O13_TheLegacyClassAnnotation_StillTriggersTheHookServiceAndEndpointRefusals()
+    {
+        var legacy = OnDemandIngress("    kubernetes.io/ingress.class: octo-ondemand\n")
+            .Replace($"  ingressClassName: {WorkloadOnDemandIngress.ClassName}\n", string.Empty);
+        var hookService = new HelmRenderedHook("templates/swap.yaml",
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  ports:\n    - port: 80\n", ["post-install"]);
+
+        var withHook = JudgeRelease(legacy, settings: Settings, hooks: hookService);
+        var withSlice = JudgeRelease(legacy + "---\n" + EndpointSlice("app"), settings: Settings);
+
+        await Assert.That(withHook.Any(violation => violation.Contains("legacy annotation"))).IsTrue();
+        await Assert.That(withHook.Any(violation => violation.Contains("is a Service in a hook"))).IsTrue();
+        await Assert.That(withSlice.Any(violation => violation.Contains("legacy annotation"))).IsTrue();
+        await Assert.That(withSlice.Any(violation => violation.Contains("is an Endpoints or EndpointSlice object")))
+            .IsTrue();
     }
 }

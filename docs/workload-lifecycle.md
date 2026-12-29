@@ -268,11 +268,20 @@ a path without a Service name and rules or paths that are no list are refused to
 `metadata.namespace` means the release namespace (the one helm installs into), on the Ingress and on
 the Service alike: an `octo-ondemand` Ingress in another namespace is refused, and a path Service
 counts only in the Ingress' namespace. Only an `apiVersion: v1`, `kind: Service` object counts as a
-Service, and the one a path names must have a selector and must not be of type `ExternalName`; a
-release with an `octo-ondemand` Ingress may render no `Endpoints` or `EndpointSlice` object (manifest
-or hook, any apiVersion) and no Service in a hook (a hook Service replaces the manifest Service of its
-name). Workloads without an `octo-ondemand` Ingress are not affected; an EndpointSlice another release
-renders for the Service's name is not seen by this per-release check. The chart's
+Service, and the one a path names must have a selector that carries `app.kubernetes.io/instance:
+<release>` (so it cannot match pods of another release or of the platform in the shared site
+namespace) and must not be of type `ExternalName`; every Service of the path's name and namespace is
+judged. A release with an `octo-ondemand` Ingress may render no Service in a hook (a hook Service
+replaces the manifest Service of its name), and its release name must have the form
+`<tenant>-<24 hex digits>` (a name truncated to helm's limit is refused for the class). For **every**
+release, with or without such an Ingress (AB#11451 comment 6805415, O10/O11): no `Endpoints` or
+`EndpointSlice` object (manifest or hook, any apiVersion), as one labelled
+`kubernetes.io/service-name: <another release's Service>` would add addresses to that Service; and no
+map key `app.kubernetes.io/instance` anywhere in its objects (pod templates, Pods, selectors) whose
+value has the form of a release name unless it is the release's own name or begins with it and `-`
+(other values, such as a `fullnameOverride` or the platform's release names, pass). The operator's
+ClusterRole/Role grants no right on `endpoints` or `discovery.k8s.io`, so the API server refuses such
+objects from helm as well; this check does not depend on that. The chart's
 ValidatingAdmissionPolicy refuses a path to the activator Service and to
 `operator.ingress.onDemand.platformServices` server-side. Without the setting the
 activator's annotation is left out under Traefik, a hibernated workload answers Traefik's 503 until
@@ -281,7 +290,8 @@ it is scaled up another way, and the operator logs a WARN at startup.
 Tests: `Reconcilers/WorkloadOnDemandIngressTests` (abuse cases O1-O13 of AB#10485 and the path
 backends O3, partly with the real helm binary), `Reconcilers/WorkloadReconcilerTests/OnDemandIngressReconcilerTests`
 (through `DeployAsync`: a violating workload is refused before the operator Secret and `helm upgrade`,
-including the namespace, Service type, selector, Endpoints and apiVersion cases O7-O9 of AB#11451;
+including the namespace, Service type, selector, Endpoints and apiVersion cases O7-O9 of AB#11451
+and the cross-release cases O10-O11 of AB#11451 comment 6805415; O12/O13 are in `WorkloadOnDemandIngressTests`;
 `values-ondemand.yaml` is the last values file of every dry run, also after the MCP allow-list
 re-pull, and of the install), `Services/IngressControllerStartupCheckTests`.
 
