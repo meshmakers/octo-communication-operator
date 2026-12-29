@@ -83,13 +83,22 @@ the `WorkloadReconciler` over the `helm` CLI.
   2. `EnsureRepoAsync` registers the chart repository (alias derived
      stably from the URL via a short SHA-1 hash, so repeated calls are
      idempotent across operator pods).
-  3. Writes up to three values files to a temp dir and passes them via
+  3. Writes up to four values files to a temp dir and passes them via
      `-f` in this order — Helm later-args win, so order = precedence:
      - `values-context.yaml` (operator-managed cluster defaults; lowest)
      - `values-base.yaml` (the workload's own `ValuesYaml` from the CK
         entity)
      - `values-overrides.yaml` (structured per-value overrides from the
-        Studio form; highest)
+        Studio form)
+     - `values-ondemand.yaml` (AB#10485, only under Traefik with
+        `Ingress.OnDemand.ActivatorService` set and a chart with an `ingress`
+        section; highest): `ingress.className: octo-ondemand`, the four pinned
+        activator annotations, and `null` for every other guarded annotation
+        the chart's own `values.yaml` (`helm show values` of the pulled
+        archive) sets. Written again whenever the archive changes.
+        `WorkloadOnDemandIngress.Violations` then judges the dry-run manifest
+        and refuses what the pin cannot remove (see
+        [configuration](configuration.md), `Ingress.OnDemand`).
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the
      checks of the rendered manifest, the hooks and the `crds/` files (see below).

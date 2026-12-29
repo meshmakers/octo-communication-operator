@@ -250,6 +250,24 @@ Tests: `Reconcilers/WorkloadReconcilerTests/ScaleAsyncTests`, the hibernation-pi
 `E2E/ScaledWorkloadRedeployKindE2ETests` (the deploy that follows a scale), and
 `Services/OperatorHubServiceTests/ScaleWorkloadTests`.
 
+### Waking by request under Traefik (AB#10485)
+
+A hibernated workload is woken by its first HTTP request through the HTTP activator (AB#4923): the
+Ingress' `default-backend` points at the communication controller, which answers while the workload
+has no ready endpoint and asks for the scale-1. With ingress-nginx that works as before. Under
+Traefik it works only with `Operator:Ingress:OnDemand:ActivatorService` set
+([configuration](configuration.md), `Ingress.OnDemand`): the deploy then pins every workload Ingress
+to the class `octo-ondemand`, which Traefik serves through its ingress-nginx provider, with the
+activator as `default-backend` and the cluster's timeouts (above the wake budget) and body size.
+Because that provider honours every `nginx.ingress.kubernetes.io/*` annotation, an `octo-ondemand`
+Ingress may carry only those four; any other annotation of that kind from a workload's values refuses
+the deploy (`WorkloadOnDemandIngressException`, the running revision stays). Without the setting the
+activator's annotation is left out under Traefik, a hibernated workload answers Traefik's 503 until
+it is scaled up another way, and the operator logs a WARN at startup.
+
+Tests: `Reconcilers/WorkloadOnDemandIngressTests` (abuse cases O1-O13 of AB#10485, partly with the
+real helm binary), `Services/IngressControllerStartupCheckTests`.
+
 ## Adapter Pools — Platform Namespace, Owner References, Secret Tier
 
 An **adapter pool** (`WorkloadTypeDto.AdapterPool`) is one workload with a replica range whose
