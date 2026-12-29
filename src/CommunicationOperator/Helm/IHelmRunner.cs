@@ -34,6 +34,13 @@ public interface IHelmRunner
     Task<string> ShowCrdsAsync(string chartArchive, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Returns the chart's own default values (<c>helm show values</c> of the archive; the top-level chart only). The
+    /// operator reads the defaults of <c>ingress.annotations</c> from it to null the activator-relevant ones a chart sets
+    /// on an <c>octo-ondemand</c> Ingress (AB#10485).
+    /// </summary>
+    Task<string> ShowValuesAsync(string chartArchive, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Runs <c>helm upgrade --install --rollback-on-failure</c> for the given
     /// release. <c>--rollback-on-failure</c> (Helm 4, replaces the deprecated
     /// <c>--atomic</c>) implies <c>--wait</c> and rolls the release back when

@@ -311,6 +311,9 @@ internal class ControllerRestartRedispatchKindE2ETests
         public Task<string> ShowCrdsAsync(string chartArchive, CancellationToken cancellationToken) =>
             inner.ShowCrdsAsync(chartArchive, cancellationToken);
 
+        public Task<string> ShowValuesAsync(string chartArchive, CancellationToken cancellationToken) =>
+            inner.ShowValuesAsync(chartArchive, cancellationToken);
+
         public Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
             IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
             CancellationToken cancellationToken, bool skipCrds = false) =>

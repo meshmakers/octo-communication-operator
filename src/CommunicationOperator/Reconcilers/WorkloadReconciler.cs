@@ -339,6 +339,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--set--\n" + WorkloadContextValuesBuilder.McpServerAllowListPath + "=" + mcpServerAllowList;
         }
 
+        // AB#10485: the octo-ondemand pin travels in its own values file after the workload layers; absent unless the
+        // activator runs under Traefik, so an ingress-nginx cluster keeps every fingerprint (no redeploy).
+        if (WorkloadOnDemandIngress.Resolve(options.Ingress) is { } onDemand)
+        {
+            setPart += "\n--ondemand--\n" + WorkloadOnDemandIngress.ClassName + "\n" +
+                       string.Join("\n", onDemand.PinnedAnnotations.Select(entry => entry.Key + "=" + entry.Value));
+        }
+
         // Absent without secret values, so a workload without secrets keeps its fingerprint across this change.
         if (secretsChecksum is not null)
         {
@@ -579,6 +587,13 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // Dry run, checks and install use one downloaded archive, so the repository cannot serve other content
                 // after the judgement.
                 var chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+
+                // AB#10485: under Traefik with the activator, the operator's own values file comes after every workload
+                // layer and pins ingress.className and the activator annotations; the octo-ondemand check below refuses
+                // what it cannot pin. Written again whenever the archive changes, as it nulls the chart's own defaults.
+                var onDemand = WorkloadOnDemandIngress.Resolve(_options.Ingress);
+                var onDemandFile = Path.Combine(tempDir, "values-ondemand.yaml");
+                await ApplyOnDemandPinAsync(valuesFiles, onDemandFile, onDemand, chartArchive, deployToken);
                 var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
@@ -597,6 +612,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                         workload.WorkloadName, release, chartVersion);
                     chartVersion = workload.ChartVersion;
                     chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
+                    await ApplyOnDemandPinAsync(valuesFiles, onDemandFile, onDemand, chartArchive, deployToken);
                     rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                         chartVersion, ns, valuesFiles, setValues, deployToken);
                 }
@@ -610,6 +626,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     allowList, workload, release);
 
                 RefuseUnreadableOutput(rendered, workload, release);
+
+                // AB#10485: every Ingress of class octo-ondemand carries exactly the pinned activator annotations, on every
+                // cluster (without the activator under Traefik none may use the class); an IngressClass of the activator
+                // is never a workload's.
+                RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand), workload, release);
 
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).
@@ -907,6 +928,53 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         throw new WorkloadSecretReferenceException(
             $"Workload Secret references refused the deploy of '{workload.WorkloadName}': {violationText}. A pod may " +
             "reference only the Secrets its release renders and its own operator Secret.");
+    }
+
+    /// <summary>
+    ///     Writes the operator's octo-ondemand values file (AB#10485) for the pulled archive and keeps it the last values
+    ///     file, or drops it when nothing is pinned (activator off, or a chart without an ingress section).
+    /// </summary>
+    private async Task ApplyOnDemandPinAsync(List<string> valuesFiles, string onDemandFile,
+        WorkloadOnDemandIngress.Settings? onDemand, string chartArchive, CancellationToken cancellationToken)
+    {
+        valuesFiles.Remove(onDemandFile);
+        if (onDemand is null)
+        {
+            return;
+        }
+
+        var pinned = WorkloadOnDemandIngress.PinnedValuesYaml(onDemand,
+            await _helm.ShowValuesAsync(chartArchive, cancellationToken));
+        if (pinned is null)
+        {
+            return;
+        }
+
+        await File.WriteAllTextAsync(onDemandFile, pinned, cancellationToken);
+        valuesFiles.Add(onDemandFile);
+    }
+
+    private void RefuseOnDemandIngress(IReadOnlyList<string> violations, WorkloadDeployedDto workload, string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        if (violations.Count > 10)
+        {
+            violationText += $"; and {violations.Count - 10} more";
+        }
+
+        _logger.LogError(
+            "Workload octo-ondemand Ingress: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadOnDemandIngressException(
+            $"The octo-ondemand Ingress check refused the deploy of '{workload.WorkloadName}': {violationText}. An " +
+            $"Ingress of class {WorkloadOnDemandIngress.ClassName} carries only the activator default-backend and the " +
+            "cluster's timeouts and body size; remove the other nginx.ingress.kubernetes.io/*, " +
+            "traefik.ingress.kubernetes.io/* and kubernetes.io/ingress.class annotations from the workload's values.");
     }
 
     private void RefuseForeignServiceAccounts(IReadOnlyList<string> violations, WorkloadDeployedDto workload,

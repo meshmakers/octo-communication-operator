@@ -107,6 +107,18 @@ public sealed class HelmRunner(IHelmProcessInvoker invoker, ILogger<HelmRunner> 
         return result.StdOut;
     }
 
+    public async Task<string> ShowValuesAsync(string chartArchive, CancellationToken cancellationToken)
+    {
+        var result = await invoker.InvokeAsync(["show", "values", chartArchive], cancellationToken);
+        if (result.ExitCode != 0)
+        {
+            throw new HelmException($"show values {Path.GetFileName(chartArchive)}", result.ExitCode, string.Empty,
+                result.StdErr);
+        }
+
+        return result.StdOut;
+    }
+
     public async Task UpgradeInstallAsync(string release, string chart, string version, string @namespace,
         IReadOnlyList<string> valuesFiles, IReadOnlyDictionary<string, string> setValues, string? description,
         CancellationToken cancellationToken, bool skipCrds = false)

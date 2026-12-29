@@ -738,6 +738,38 @@ public class IngressDefaultsOptions
     /// over <see cref="ClusterIssuer"/>.
     /// </summary>
     public List<IngressAnnotationOption> Annotations { get; set; } = [];
+
+    /// <summary>
+    /// The HTTP activator under Traefik (AB#10485): with <see cref="ResolveController"/> = <c>traefik</c> and
+    /// <see cref="IngressOnDemandOptions.ActivatorService"/> set, every workload Ingress runs on the dedicated class
+    /// <c>octo-ondemand</c>, which Traefik serves through its ingress-nginx provider, with the activator as
+    /// default-backend and the timeouts and body size of these settings. Nothing of it applies with ingress-nginx.
+    /// </summary>
+    public IngressOnDemandOptions OnDemand { get; set; } = new();
+}
+
+/// <summary>
+/// Cluster settings of the <c>octo-ondemand</c> Ingress class (AB#10485, see
+/// <see cref="IngressDefaultsOptions.OnDemand"/>). They are the only source of the activator Service, the timeouts and
+/// the body size of such an Ingress: no workload value can change them, and an <c>octo-ondemand</c> Ingress that carries
+/// anything else is refused.
+/// </summary>
+public class IngressOnDemandOptions
+{
+    /// <summary>
+    /// Name of the communication controller Service in the workload namespace that answers for a workload without a
+    /// ready endpoint (the HTTP activator, AB#4923). Empty (the default) leaves the activator off under Traefik.
+    /// </summary>
+    public string? ActivatorService { get; set; }
+
+    /// <summary>Seconds Traefik waits for an answer (<c>proxy-read-timeout</c>); above the wake budget.</summary>
+    public string ProxyReadTimeout { get; set; } = "600";
+
+    /// <summary>Seconds Traefik waits while sending the request (<c>proxy-send-timeout</c>).</summary>
+    public string ProxySendTimeout { get; set; } = "600";
+
+    /// <summary>Largest request body (<c>proxy-body-size</c>, e.g. <c>300m</c>).</summary>
+    public string ProxyBodySize { get; set; } = "300m";
 }
 
 /// <summary>
