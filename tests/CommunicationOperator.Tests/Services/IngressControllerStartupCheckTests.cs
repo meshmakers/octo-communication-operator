@@ -15,8 +15,12 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Services;
 /// </summary>
 internal class IngressControllerStartupCheckTests
 {
-    private static async Task<IReadOnlyList<(LogLevel Level, string Message)>> RunAsync(string? className,
-        string? controller, params (string Name, string Value)[] annotations)
+    private static Task<IReadOnlyList<(LogLevel Level, string Message)>> RunAsync(string? className,
+        string? controller, params (string Name, string Value)[] annotations) =>
+        RunAsync(new IngressOnDemandOptions(), className, controller, annotations);
+
+    private static async Task<IReadOnlyList<(LogLevel Level, string Message)>> RunAsync(IngressOnDemandOptions onDemand,
+        string? className, string? controller, params (string Name, string Value)[] annotations)
     {
         var logger = new CapturingLogger<IngressControllerStartupCheck>();
         var operatorOptions = new OperatorOptions
@@ -26,7 +30,8 @@ internal class IngressControllerStartupCheckTests
                 ClassName = className,
                 Controller = controller,
                 Annotations = annotations.Select(a => new IngressAnnotationOption { Name = a.Name, Value = a.Value })
-                    .ToList()
+                    .ToList(),
+                OnDemand = onDemand,
             }
         };
         var check = new IngressControllerStartupCheck(Microsoft.Extensions.Options.Options.Create(operatorOptions),
@@ -99,6 +104,39 @@ internal class IngressControllerStartupCheckTests
         await Assert.That(entries[0].Message).Contains("nginx.ingress.kubernetes.io/default-backend");
         await Assert.That(entries[1].Level).IsEqualTo(LogLevel.Warning);
         await Assert.That(entries[1].Message).IsEqualTo(IngressControllerStartupCheck.ActivatorUnavailableMessage);
+    }
+
+    [Test]
+    public async Task Traefik_WithTheOnDemandActivator_SaysSo_AndDoesNotWarnThatTheActivatorIsUnavailable()
+    {
+        var entries = await RunAsync(new IngressOnDemandOptions { ActivatorService = "octo-communication-controller-services" },
+            "traefik", null, ("nginx.ingress.kubernetes.io/default-backend", "octo-communication-controller-services"));
+
+        await Assert.That(entries.Count).IsEqualTo(2);
+        await Assert.That(entries[0].Level).IsEqualTo(LogLevel.Information);
+        await Assert.That(entries[0].Message).IsEqualTo(IngressControllerStartupCheck.OnDemandActiveMessage);
+        await Assert.That(entries[1].Message).Contains("nginx.ingress.kubernetes.io/default-backend");
+    }
+
+    [Test]
+    public async Task Traefik_WithAMalformedOnDemandSetting_WarnsWithoutTheValue()
+    {
+        var entries = await RunAsync(
+            new IngressOnDemandOptions { ActivatorService = "octo-communication-controller-services", ProxyBodySize = "lots-of-mb" },
+            "traefik", null);
+
+        await Assert.That(entries).HasSingleItem();
+        await Assert.That(entries[0].Level).IsEqualTo(LogLevel.Warning);
+        await Assert.That(entries[0].Message).Contains("ProxyBodySize");
+        await Assert.That(entries[0].Message).DoesNotContain("lots-of-mb");
+    }
+
+    [Test]
+    public async Task IngressNginx_IgnoresTheOnDemandSettings()
+    {
+        var entries = await RunAsync(new IngressOnDemandOptions { ActivatorService = "Bad_Name" }, "nginx", null);
+
+        await Assert.That(entries.Count).IsEqualTo(0);
     }
 
     [Test]

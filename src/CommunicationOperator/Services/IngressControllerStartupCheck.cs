@@ -13,8 +13,14 @@ namespace Meshmakers.Octo.Communication.Operator.Services;
 ///         </item>
 ///         <item>
 ///             with Traefik, one WARN naming the ingress-nginx annotations it leaves out of every workload, and one
-///             more when the HTTP activator's <c>default-backend</c> is among them: hibernated OnDemand workloads then
-///             answer Traefik's 503 and are not woken, because the activator works only with ingress-nginx for now.
+///             more when the HTTP activator's <c>default-backend</c> is among them while
+///             <c>Operator:Ingress:OnDemand:ActivatorService</c> is not set: hibernated OnDemand workloads then answer
+///             Traefik's 503 and are not woken;
+///         </item>
+///         <item>
+///             with Traefik, one WARN when an <c>Operator:Ingress:OnDemand</c> value is malformed (the activator is then
+///             off and every <c>octo-ondemand</c> Ingress is refused), else one INFO when the activator runs on the class
+///             <c>octo-ondemand</c>.
 ///         </item>
 ///     </list>
 ///     The lines carry annotation names only, never values.
@@ -36,7 +42,15 @@ public sealed class IngressControllerStartupCheck(
 
     /// <summary>The WARN line when the activator's default-backend is left out.</summary>
     public const string ActivatorUnavailableMessage =
-        "Ingress controller traefik (AB#10485): the HTTP activator's nginx default-backend is left out, so hibernated OnDemand workloads are not woken by a request; the activator works only with ingress-nginx for now";
+        "Ingress controller traefik (AB#10485): the HTTP activator's nginx default-backend is left out, so hibernated OnDemand workloads are not woken by a request; set Operator:Ingress:OnDemand:ActivatorService to run the activator on the Ingress class octo-ondemand";
+
+    /// <summary>The WARN line for a malformed onDemand setting; the argument names it.</summary>
+    public const string OnDemandProblemMessage =
+        "Ingress controller traefik (AB#10485): {Problem}; the HTTP activator is off and every octo-ondemand Ingress is refused";
+
+    /// <summary>The INFO line when the activator runs on the octo-ondemand class.</summary>
+    public const string OnDemandActiveMessage =
+        "Ingress controller traefik (AB#10485): the HTTP activator runs on the Ingress class octo-ondemand for every workload";
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
@@ -55,6 +69,17 @@ public sealed class IngressControllerStartupCheck(
             return Task.CompletedTask;
         }
 
+        var onDemandProblem = Reconcilers.WorkloadOnDemandIngress.Problem(ingress);
+        var onDemandActive = Reconcilers.WorkloadOnDemandIngress.Resolve(ingress) is not null;
+        if (onDemandProblem is not null)
+        {
+            logger.LogWarning(OnDemandProblemMessage, onDemandProblem);
+        }
+        else if (onDemandActive)
+        {
+            logger.LogInformation("{Message}", OnDemandActiveMessage);
+        }
+
         var dropped = ingress.Annotations
             .Where(a => !string.IsNullOrWhiteSpace(a.Name) && !string.IsNullOrWhiteSpace(a.Value))
             .Select(a => a.Name!.Trim())
@@ -68,7 +93,7 @@ public sealed class IngressControllerStartupCheck(
         }
 
         logger.LogWarning(DroppedAnnotationsMessage, string.Join(", ", dropped));
-        if (dropped.Contains(DefaultBackendAnnotation, StringComparer.OrdinalIgnoreCase))
+        if (!onDemandActive && dropped.Contains(DefaultBackendAnnotation, StringComparer.OrdinalIgnoreCase))
         {
             logger.LogWarning("{Message}", ActivatorUnavailableMessage);
         }
