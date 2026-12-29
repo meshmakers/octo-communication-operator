@@ -39,6 +39,18 @@ internal class WorkloadOnDemandIngressTests
             nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
             nginx.ingress.kubernetes.io/proxy-body-size: 25m
           extraAnnotations: {}
+          serviceName: app
+        """;
+
+    private const string ChartService =
+        """
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: app
+        spec:
+          ports:
+            - port: 80
         """;
 
     private const string ChartIngress =
@@ -67,7 +79,7 @@ internal class WorkloadOnDemandIngressTests
                     pathType: Prefix
                     backend:
                       service:
-                        name: app
+                        name: {{ .Values.ingress.serviceName }}
                         port:
                           number: 80
         {{- end }}
@@ -83,7 +95,10 @@ internal class WorkloadOnDemandIngressTests
         $"spec:\n  ingressClassName: {className}\n{specLines}" +
         "  rules:\n    - host: app.example.test\n      http:\n        paths:\n          - path: /\n" +
         "            pathType: Prefix\n            backend:\n              service:\n                name: app\n" +
-        "                port:\n                  number: 80\n";
+        "                port:\n                  number: 80\n" + ReleaseService;
+
+    /// <summary>The Service of the release the Ingress routes its path to (O3).</summary>
+    private const string ReleaseService = "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec: {}\n";
 
     private static IReadOnlyList<string> Judge(string manifest,
         WorkloadOnDemandIngress.Settings? settings = null) =>
@@ -184,6 +199,7 @@ internal class WorkloadOnDemandIngressTests
             await File.WriteAllTextAsync(Path.Combine(chart, "Chart.yaml"), "apiVersion: v2\nname: app\nversion: 1.0.0\n");
             await File.WriteAllTextAsync(Path.Combine(chart, "values.yaml"), ChartValues);
             await File.WriteAllTextAsync(Path.Combine(chart, "templates", "ingress.yaml"), ChartIngress);
+            await File.WriteAllTextAsync(Path.Combine(chart, "templates", "service.yaml"), ChartService);
 
             var workload = new WorkloadDeployedDto
             {
@@ -453,10 +469,10 @@ internal class WorkloadOnDemandIngressTests
     [Test]
     public async Task AnIngressInAHookOrAList_IsJudged()
     {
-        var item = OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: http://x\n")
+        var item = OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: http://x\n").Replace(ReleaseService, string.Empty)
             .Replace("\n", "\n    ");
-        var list = "apiVersion: v1\nkind: List\nitems:\n  - " + item.TrimEnd() + "\n";
-        var hook = new HelmRenderedRelease("1.0.0", string.Empty,
+        var list = "apiVersion: v1\nkind: List\nitems:\n  - " + item.TrimEnd() + "\n" + ReleaseService;
+        var hook = new HelmRenderedRelease("1.0.0", ReleaseService.TrimStart('-', '\n'),
             [new HelmRenderedHook("templates/hook.yaml", OnDemandIngress("    nginx.ingress.kubernetes.io/auth-url: x\n"),
                 ["pre-install"])]);
 
@@ -485,5 +501,121 @@ internal class WorkloadOnDemandIngressTests
         await Assert.That(WorkloadReconciler.DesiredStateFingerprint(workload, TraefikOptions(), null))
             .IsNotEqualTo(WorkloadReconciler.DesiredStateFingerprint(workload,
                 TraefikOptions(activator: null), null));
+    }
+
+    // ---- O3 (Tyr F1): path backends name only Services of the same release ----
+
+    private static string PathBackend(string serviceName) =>
+        "            backend:\n              service:\n                name: " + serviceName + "\n" +
+        "                port:\n                  number: 80\n";
+
+    /// <summary>The pinned Ingress with its one path routed to <paramref name="serviceName" /> instead of app.</summary>
+    private static string RoutedTo(string serviceName) =>
+        OnDemandIngress(string.Empty).Replace(PathBackend("app"), PathBackend(serviceName));
+
+    /// <summary>
+    ///     O3: a path backend naming the activator Service, a communication controller Service or a Service of another
+    ///     release is refused; the default-backend annotation names the activator in every case, so the refusal comes from
+    ///     the path. The Service name is not quoted.
+    /// </summary>
+    [Test]
+    [Arguments(Activator)]
+    [Arguments("octo-mesh-communication-controller")]
+    [Arguments("octo-mesh-communication-controller-services-grpc")]
+    [Arguments("other-release-app")]
+    public async Task O3_APathBackendToAServiceOutsideTheRelease_IsRefused(string serviceName)
+    {
+        var violations = Judge(RoutedTo(serviceName));
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains("routes a path to");
+        await Assert.That(violations[0]).DoesNotContain(serviceName);
+    }
+
+    /// <summary>O3: the activator Service stays refused as a path backend even when the release renders one of that name.</summary>
+    [Test]
+    public async Task O3_APathBackendToTheActivator_IsRefused_AlsoWhenTheReleaseRendersAServiceOfThatName()
+    {
+        var manifest = RoutedTo(Activator) + ReleaseService.Replace("name: app", "name: " + Activator);
+
+        var violations = Judge(manifest);
+
+        await Assert.That(violations).HasSingleItem();
+        await Assert.That(violations[0]).Contains("activator Service");
+    }
+
+    /// <summary>O3: one foreign path among several is enough, in any rule; the release's own paths pass.</summary>
+    [Test]
+    public async Task O3_AForeignPathInASecondRule_IsRefused_AndTheOwnPathsPass()
+    {
+        var secondRule = "    - host: other.example.test\n      http:\n        paths:\n          - path: /\n" +
+                         "            pathType: Prefix\n" + PathBackend("other-release-app") +
+                         "          - path: /own\n            pathType: Prefix\n" + PathBackend("app");
+        var manifest = OnDemandIngress(string.Empty).Replace(ReleaseService, secondRule + ReleaseService);
+
+        await Assert.That(Judge(manifest)).HasSingleItem();
+        await Assert.That(Judge(OnDemandIngress(string.Empty))).IsEmpty();
+    }
+
+    /// <summary>O3: a Service only a hook renders, or one in another namespace than the Ingress, does not count.</summary>
+    [Test]
+    public async Task O3_AServiceOnlyInAHook_OrInAnotherNamespace_DoesNotCount()
+    {
+        var ingress = OnDemandIngress(string.Empty).Replace(ReleaseService, string.Empty);
+        var hookService = new HelmRenderedRelease("1.0.0", ingress,
+            [new HelmRenderedHook("templates/svc.yaml", ReleaseService.TrimStart('-', '\n'), ["pre-install"])]);
+        var otherNamespace = OnDemandIngress(string.Empty)
+            .Replace("  name: app\n  annotations:", "  name: app\n  namespace: octo\n  annotations:")
+            .Replace(ReleaseService, ReleaseService.Replace("  name: app\n", "  name: app\n  namespace: platform\n"));
+        var sameNamespace = otherNamespace.Replace("namespace: platform", "namespace: octo");
+
+        await Assert.That(WorkloadOnDemandIngress.Violations(hookService, Settings)).HasSingleItem();
+        await Assert.That(Judge(otherNamespace)).HasSingleItem();
+        await Assert.That(Judge(sameNamespace)).IsEmpty();
+    }
+
+    /// <summary>
+    ///     O3: a path whose backend names no Service (the networking/v1beta1 serviceName form, no backend, a resource
+    ///     backend) and rules that are no list are refused, fail closed. A host-only rule (served by the pinned
+    ///     default-backend) passes.
+    /// </summary>
+    [Test]
+    public async Task O3_APathWithoutAServiceName_OrAMalformedRuleList_IsRefused()
+    {
+        var v1beta1 = OnDemandIngress(string.Empty).Replace(PathBackend("app"),
+            "            backend:\n              serviceName: other-release-app\n              servicePort: 80\n");
+        var noBackend = OnDemandIngress(string.Empty).Replace(PathBackend("app"), string.Empty);
+        var resource = OnDemandIngress(string.Empty).Replace(PathBackend("app"),
+            "            backend:\n              resource:\n                apiGroup: example.test\n" +
+            "                kind: Bucket\n                name: b\n");
+        var rulesNoList = OnDemandIngress(string.Empty)
+            .Replace("  rules:\n    - host: app.example.test\n", "  rules:\n    first:\n      host: app.example.test\n");
+        var hostOnly = OnDemandIngress(string.Empty).Replace(ReleaseService,
+            "    - host: other.example.test\n" + ReleaseService);
+
+        await Assert.That(Judge(v1beta1)).HasSingleItem();
+        await Assert.That(Judge(noBackend)).HasSingleItem();
+        // The resource backend and the missing Service name.
+        await Assert.That(Judge(resource).Count).IsEqualTo(2);
+        await Assert.That(Judge(rulesNoList)).HasSingleItem();
+        await Assert.That(Judge(hostOnly)).IsEmpty();
+    }
+
+    /// <summary>
+    ///     O3 on the real render: a workload value (ValuesYaml or ValueOverride) that routes the chart's path to the
+    ///     activator or to another release's Service is refused, although the pinned default-backend annotation stays the
+    ///     activator.
+    /// </summary>
+    [Test]
+    [Arguments(Activator)]
+    [Arguments("other-release-app")]
+    public async Task O3_AWorkloadValueRoutingThePathElsewhere_IsRefused_OnTheRealRender(string serviceName)
+    {
+        var valuesYaml = await RenderAndJudgeAsync($"ingress:\n  serviceName: {serviceName}\n");
+        var overridden = await RenderAndJudgeAsync(string.Empty, Override("ingress.serviceName", serviceName));
+
+        await Assert.That(valuesYaml).HasSingleItem();
+        await Assert.That(overridden).HasSingleItem();
+        await Assert.That(valuesYaml[0]).Contains("routes a path to");
     }
 }

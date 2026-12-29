@@ -13,7 +13,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     annotations - including dangerous ones such as <c>auth-url</c>, <c>server-alias</c> or a <c>default-backend</c>
 ///     to another Service. The invariant: an Ingress of that class carries only the four annotations of
 ///     <see cref="PinnedAnnotations" /> with the values of the operator's cluster settings, and no workload value can
-///     change its class, backend or annotations.
+///     change its class, backend or annotations. Its path backends name only Services the same release renders, never
+///     the activator Service, a Service of another release or one of the platform.
 ///     <list type="number">
 ///         <item>
 ///             <see cref="PinnedValuesYaml" />: a values file the operator applies after the workload's ValuesYaml and
@@ -179,13 +180,16 @@ public static class WorkloadOnDemandIngress
         }
 
         var roots = WorkloadSecretReferences.Documents(rendered.Manifest, "the rendered manifest", violations);
+        // The Services a path backend may name: those of the release's manifest. A hook's Service is not counted, as
+        // helm deletes it by its hook policy and the Ingress would then route to whatever takes the name.
+        var releaseServices = ServiceNames(roots);
         roots.AddRange(WorkloadSecretReferences.HookDocuments(rendered, violations));
         foreach (var obj in roots.SelectMany(RenderedManifestDocuments.CreatedObjects))
         {
             switch (Scalar(obj, "kind"))
             {
                 case "Ingress":
-                    violations.AddRange(IngressViolations(obj, settings));
+                    violations.AddRange(IngressViolations(obj, settings, releaseServices));
                     break;
                 case "IngressClass":
                     violations.AddRange(IngressClassViolations(obj));
@@ -196,7 +200,8 @@ public static class WorkloadOnDemandIngress
         return violations;
     }
 
-    private static IEnumerable<string> IngressViolations(YamlMappingNode ingress, Settings? settings)
+    private static IEnumerable<string> IngressViolations(YamlMappingNode ingress, Settings? settings,
+        IReadOnlyCollection<(string? Namespace, string Name)> releaseServices)
     {
         var name = Shown(ingress);
         var metadata = Child(ingress, "metadata") as YamlMappingNode;
@@ -282,6 +287,96 @@ public static class WorkloadOnDemandIngress
         {
             yield return $"{name} has a resource backend";
         }
+
+        var ingressNamespace = metadata is null ? null : Scalar(metadata, "namespace");
+        foreach (var violation in PathBackendViolations(name, spec, ingressNamespace, settings, releaseServices))
+        {
+            yield return violation;
+        }
+    }
+
+    /// <summary>
+    ///     O3 (Tyr F1): every <c>spec.rules[].http.paths[].backend</c> names a Service the same release renders, by
+    ///     <c>backend.service.name</c>, and never the activator Service. Anything else - a Service of another release, of
+    ///     the platform, a path without a Service, a structure that is no list or map - is refused (fail closed).
+    /// </summary>
+    private static IEnumerable<string> PathBackendViolations(string name, YamlMappingNode? spec,
+        string? ingressNamespace, Settings settings, IReadOnlyCollection<(string? Namespace, string Name)> releaseServices)
+    {
+        var rules = spec is null ? null : Child(spec, "rules");
+        if (rules is null)
+        {
+            yield break;
+        }
+
+        if (rules is not YamlSequenceNode ruleList)
+        {
+            yield return $"{name} has spec.rules that are no list";
+            yield break;
+        }
+
+        foreach (var rule in ruleList.Children)
+        {
+            if (rule is not YamlMappingNode ruleMapping)
+            {
+                yield return $"{name} has a rule that is no map";
+                continue;
+            }
+
+            var http = Child(ruleMapping, "http");
+            if (http is null)
+            {
+                // A host-only rule is served by the default backend, which is the pinned activator annotation.
+                continue;
+            }
+
+            if (http is not YamlMappingNode httpMapping || Child(httpMapping, "paths") is not YamlSequenceNode paths)
+            {
+                yield return $"{name} has a rule whose http.paths is no list";
+                continue;
+            }
+
+            foreach (var path in paths.Children)
+            {
+                var backend = path is YamlMappingNode pathMapping ? Child(pathMapping, "backend") as YamlMappingNode : null;
+                var service = backend is null ? null : Child(backend, "service") as YamlMappingNode;
+                var serviceName = service is null ? null : Scalar(service, "name");
+                if (string.IsNullOrEmpty(serviceName))
+                {
+                    yield return $"{name} has a path whose backend names no Service";
+                    continue;
+                }
+
+                if (serviceName == settings.ActivatorService)
+                {
+                    yield return $"{name} routes a path to the activator Service, which only the default-backend may name";
+                    continue;
+                }
+
+                if (!releaseServices.Any(rendered => rendered.Name == serviceName &&
+                                                     (rendered.Namespace is null || ingressNamespace is null ||
+                                                      rendered.Namespace == ingressNamespace)))
+                {
+                    // The Service name comes from workload values; like every value it is not quoted.
+                    yield return $"{name} routes a path to a Service this release does not render";
+                }
+            }
+        }
+    }
+
+    private static List<(string? Namespace, string Name)> ServiceNames(IEnumerable<YamlNode> roots)
+    {
+        var names = new List<(string? Namespace, string Name)>();
+        foreach (var obj in roots.SelectMany(RenderedManifestDocuments.CreatedObjects))
+        {
+            if (Scalar(obj, "kind") == "Service" && Child(obj, "metadata") is YamlMappingNode metadata &&
+                Scalar(metadata, "name") is { Length: > 0 } serviceName)
+            {
+                names.Add((Scalar(metadata, "namespace"), serviceName));
+            }
+        }
+
+        return names;
     }
 
     private static IEnumerable<string> IngressClassViolations(YamlMappingNode ingressClass)

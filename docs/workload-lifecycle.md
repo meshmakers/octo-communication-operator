@@ -261,12 +261,20 @@ to the class `octo-ondemand`, which Traefik serves through its ingress-nginx pro
 activator as `default-backend` and the cluster's timeouts (above the wake budget) and body size.
 Because that provider honours every `nginx.ingress.kubernetes.io/*` annotation, an `octo-ondemand`
 Ingress may carry only those four; any other annotation of that kind from a workload's values refuses
-the deploy (`WorkloadOnDemandIngressException`, the running revision stays). Without the setting the
+the deploy (`WorkloadOnDemandIngressException`, the running revision stays). Its paths
+(`spec.rules[].http.paths[].backend.service.name`) may name only a Service the same release renders
+in its manifest (not a hook's), never the activator Service, a platform Service or another release's;
+a path without a Service name and rules or paths that are no list are refused too. The chart's
+ValidatingAdmissionPolicy refuses a path to the activator Service and to
+`operator.ingress.onDemand.platformServices` server-side. Without the setting the
 activator's annotation is left out under Traefik, a hibernated workload answers Traefik's 503 until
 it is scaled up another way, and the operator logs a WARN at startup.
 
-Tests: `Reconcilers/WorkloadOnDemandIngressTests` (abuse cases O1-O13 of AB#10485, partly with the
-real helm binary), `Services/IngressControllerStartupCheckTests`.
+Tests: `Reconcilers/WorkloadOnDemandIngressTests` (abuse cases O1-O13 of AB#10485 and the path
+backends O3, partly with the real helm binary), `Reconcilers/WorkloadReconcilerTests/OnDemandIngressReconcilerTests`
+(through `DeployAsync`: a violating workload is refused before the operator Secret and `helm upgrade`;
+`values-ondemand.yaml` is the last values file of every dry run, also after the MCP allow-list
+re-pull, and of the install), `Services/IngressControllerStartupCheckTests`.
 
 ## Adapter Pools — Platform Namespace, Owner References, Secret Tier
 
