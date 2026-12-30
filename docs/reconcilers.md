@@ -400,7 +400,7 @@ form that key takes:
   `http`/`https` URL of host, optional port and path only (no user info, no `@`, no query, no fragment, no blank or
   quote, at most 256 characters); `secrets.serviceAccountClientSecret`
   a single line (a secret-flagged ValueOverride is not read; on any other key a secret-flagged ValueOverride is
-  refused, except the maco-app key below). Charts render some of them unquoted at pod-spec level
+  refused, except the maco-app and till-adapter keys below). Charts render some of them unquoted at pod-spec level
   (`terminationGracePeriodSeconds: {{ ... }}`), so a multi-line string there would add an init container.
 - **`ignoreCertificateValidation`, every chart** (AB#11233, the lkv DILOS adapter on test-2): only in `ValuesYaml`
   and only as the plain, untagged YAML boolean `false`. It can only keep the certificate validation on. Every other
@@ -416,6 +416,19 @@ form that key takes:
 - **`maco-app` only:** `communicationClientId`, a client id, and `secrets.communicationClientSecret`, only as a
   secret-flagged ValueOverride. They are the app's own client of its own tenant. Its `communicationControllerUrl` and
   `assetServicesUrl` stay refused.
+- **`till-adapter` only** (AB#11867): the settings of its site, each with its own form -
+  `settings.Till.Signing.till-signing.Address` and `.CashBoxId`; `settings.Till.Upload.receipts-centre.Address`,
+  `.TokenAddress`, `.ClientId`, `.TenantId` and `.SiteId`; `settings.Till.Orders.ReferencePrefix`;
+  `settings.Till.CardTerminal.Mode` and `.Delay` - and four files of its secrets directory, only as secret-flagged
+  ValueOverrides: `tillSecrets.Adapter__HttpTrigger__SiteToken`, `tillSecrets.Till__Signing__till-signing__AccessToken`,
+  `tillSecrets.Till__Upload__receipts-centre__ClientSecret` and `tillSecrets.offline-configuration-key`. Never open
+  `settings`, `settings.Till` or `tillSecrets` as a whole: both are configuration sources of the adapter that win over
+  its environment, so `settings.Adapter.BrokerHost` or a file `Adapter__BrokerHost` would send the broker password to
+  another host, and `settings.Till.Signing.*.CashBoxIdFile`, `.AccessTokenFile` and `.PosSystemIdFile` read any file (the
+  process environment included) and send its content to the signing address. A new site setting is added here key by
+  key, after checking that it names no file and no host the adapter logs on to with a cluster credential.
+  Residual: whoever may write the adapter's values chooses the hosts its own signing token, upload secret and receipts
+  go to; none of them is a cluster credential.
 - **A single line** has no line break and no control character other than a tab: neither `\n` and `\r` nor the
   breaks a YAML 1.1 parser such as helm's also reads (U+0085, U+2028, U+2029).
 

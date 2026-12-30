@@ -43,6 +43,7 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             "octo-billbee-adapter",
             "octo-dilos-adapter",
             "maco-app",
+            "till-adapter",
         };
 
     /// <summary>
