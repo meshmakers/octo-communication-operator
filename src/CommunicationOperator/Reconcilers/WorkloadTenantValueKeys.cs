@@ -20,7 +20,7 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     plain number or word, and every other value only a single line. A violation refuses the deploy before any
 ///     secret, repository or helm run. Judged is every workload <see cref="WorkloadReconciler.GetsClusterSecrets" />
 ///     names, also one without the flag that gets only the broker password or the OCR licence key. An adapter pool may
-///     name its own ids, and maco-app its own client.
+///     name its own ids, maco-app its own client, and till-adapter its site settings and secrets.
 /// </summary>
 public static class WorkloadTenantValueKeys
 {
@@ -30,6 +30,7 @@ public static class WorkloadTenantValueKeys
     private const string ServiceAccountClientSecretKey = "secrets.serviceAccountClientSecret";
     private const string MacoChartName = "maco-app";
     private const string MacoClientSecretKey = "secrets.communicationClientSecret";
+    private const string TillAdapterChartName = "till-adapter";
     private const string ImageRepositoryKey = "image.repository";
 
     /// <summary>
@@ -63,6 +64,10 @@ public static class WorkloadTenantValueKeys
     /// <summary>A plain image tag (the OCI tag grammar): no digest, no '/', ':' or '@', at most 128 characters.</summary>
     private static readonly Regex ImageTag = new(@"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant);
 
+    /// <summary>A .NET time span: optional days, hours, minutes, seconds and an optional fraction.</summary>
+    private static readonly Regex TimeSpanText = new(@"^(?:[0-9]{1,3}\.)?[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?\z",
+        RegexOptions.CultureInvariant);
+
     /// <summary>What the value of a scalar key must be, and the words a refusal uses for it.</summary>
     private sealed record ScalarRule(Func<string, bool> Accepts, string Description, bool AcceptsEmpty = true,
         bool MaySecretOverrideSetIt = false, bool MustSecretOverrideSetIt = false);
@@ -70,6 +75,12 @@ public static class WorkloadTenantValueKeys
     private static readonly ScalarRule NumberRule = new(PlainNumber.IsMatch, "a plain number");
     private static readonly ScalarRule WordRule = new(PlainWord.IsMatch, "a plain word");
     private static readonly ScalarRule ClientIdentifierRule = new(ClientIdentifier.IsMatch, "a client id");
+    private static readonly ScalarRule IdentifierRule = new(ClientIdentifier.IsMatch, "a plain identifier");
+    private static readonly ScalarRule HttpUrlRule =
+        new(HttpUrl.IsMatch, "an absolute http(s) URL without user info, query or fragment");
+
+    private static readonly ScalarRule SecretOverrideOnlyRule = new(IsSingleLine, "a secret-flagged ValueOverride",
+        MaySecretOverrideSetIt: true, MustSecretOverrideSetIt: true);
 
     /// <summary>Keys every judged workload may set; each takes one scalar and nothing below it.</summary>
     private static readonly IReadOnlyDictionary<string, ScalarRule> CommonScalarKeys =
@@ -83,8 +94,33 @@ public static class WorkloadTenantValueKeys
             ["dataPermissions.defaultWriteMode"] = WordRule,
             ["dataPermissions.typeRolesMode"] = WordRule,
             ["serviceAccountClientId"] = ClientIdentifierRule,
-            ["llmGatewayUrl"] = new(HttpUrl.IsMatch, "an absolute http(s) URL without user info, query or fragment"),
+            ["llmGatewayUrl"] = HttpUrlRule,
             [ServiceAccountClientSecretKey] = new(IsSingleLine, "a single line", MaySecretOverrideSetIt: true)
+        };
+
+    /// <summary>
+    ///     Keys only the till adapter may set (AB#11867): the settings of its site and the files of its secrets
+    ///     directory. Named one by one, never <c>settings.Till</c> as a whole: <c>Till:Signing:*:CashBoxIdFile</c>,
+    ///     <c>:AccessTokenFile</c> and <c>:PosSystemIdFile</c> read any file, the process environment with the broker
+    ///     password included, and send its content to the signing address, which is a value of the tenant as well.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, ScalarRule> TillAdapterScalarKeys =
+        new Dictionary<string, ScalarRule>(StringComparer.Ordinal)
+        {
+            ["settings.Till.Signing.till-signing.Address"] = HttpUrlRule,
+            ["settings.Till.Signing.till-signing.CashBoxId"] = IdentifierRule,
+            ["settings.Till.Upload.receipts-centre.Address"] = HttpUrlRule,
+            ["settings.Till.Upload.receipts-centre.TokenAddress"] = HttpUrlRule,
+            ["settings.Till.Upload.receipts-centre.ClientId"] = ClientIdentifierRule,
+            ["settings.Till.Upload.receipts-centre.TenantId"] = IdentifierRule,
+            ["settings.Till.Upload.receipts-centre.SiteId"] = IdentifierRule,
+            ["settings.Till.Orders.ReferencePrefix"] = IdentifierRule,
+            ["settings.Till.CardTerminal.Mode"] = WordRule,
+            ["settings.Till.CardTerminal.Delay"] = new(TimeSpanText.IsMatch, "a time span such as 00:00:02.5"),
+            ["tillSecrets.Adapter__HttpTrigger__SiteToken"] = SecretOverrideOnlyRule,
+            ["tillSecrets.Till__Signing__till-signing__AccessToken"] = SecretOverrideOnlyRule,
+            ["tillSecrets.Till__Upload__receipts-centre__ClientSecret"] = SecretOverrideOnlyRule,
+            ["tillSecrets.offline-configuration-key"] = SecretOverrideOnlyRule
         };
 
     /// <summary>Keys a workload may set with everything below them; every value below is a single line.</summary>
@@ -306,8 +342,15 @@ public static class WorkloadTenantValueKeys
         if (workload.ChartName == MacoChartName)
         {
             scalarKeys["communicationClientId"] = ClientIdentifierRule;
-            scalarKeys[MacoClientSecretKey] = new ScalarRule(IsSingleLine, "a secret-flagged ValueOverride",
-                MaySecretOverrideSetIt: true, MustSecretOverrideSetIt: true);
+            scalarKeys[MacoClientSecretKey] = SecretOverrideOnlyRule;
+        }
+
+        if (workload.ChartName == TillAdapterChartName)
+        {
+            foreach (var (keyPath, scalarRule) in TillAdapterScalarKeys)
+            {
+                scalarKeys[keyPath] = scalarRule;
+            }
         }
 
         return scalarKeys;

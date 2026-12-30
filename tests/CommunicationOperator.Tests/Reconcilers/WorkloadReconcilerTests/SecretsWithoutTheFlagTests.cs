@@ -92,6 +92,7 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
     [Arguments("octo-billbee-adapter", WorkloadTypeDto.Adapter)]
     [Arguments("octo-dilos-adapter", WorkloadTypeDto.Adapter)]
     [Arguments("maco-app", WorkloadTypeDto.Application)]
+    [Arguments("till-adapter", WorkloadTypeDto.Adapter)]
     public async Task ChartThatReadsTheBrokerPassword_GetsItUnderARandomNameAndIsJudged(string chartName,
         WorkloadTypeDto workloadType)
     {
@@ -153,6 +154,7 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
         ("octo-modbus-plug", WorkloadTypeDto.Adapter),
         ("octo-mesh-adapter", WorkloadTypeDto.AdapterPool),
         ("maco-app", WorkloadTypeDto.Application),
+        ("till-adapter", WorkloadTypeDto.Adapter),
     ];
 
     [Test]
@@ -162,6 +164,8 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
     [Arguments("octomesh-website")]
     [Arguments("family-os-app")]
     [Arguments("Octo-Mesh-Adapter")]
+    [Arguments("Till-Adapter")]
+    [Arguments("till-app")]
     [Arguments("octo-mesh-adapter-copy")]
     public async Task ChartThatReadsNeither_GetsNeitherAndIsNotJudged(string chartName)
     {
@@ -310,5 +314,193 @@ internal class SecretsWithoutTheFlagTests : WorkloadReconcilerTestsBase
             Secret("secrets.communicationClientSecret", "own")), "secrets.communicationClientSecret");
         await AssertRefused(Workload("octo-eda-adapter", WorkloadTypeDto.Adapter,
             Plain("communicationClientId", "own")), "communicationClientId");
+    }
+
+    // --- till-adapter (AB#11867) ------------------------------------------------------------------------------
+
+    private const string TillAdapterSiteValues = """
+                                                 settings:
+                                                   Till:
+                                                     Signing:
+                                                       till-signing:
+                                                         Address: "http://acme-sim.octo.svc.cluster.local:5899/"
+                                                         CashBoxId: 5f1c8c1e-0000-4000-8000-000000000001
+                                                     Upload:
+                                                       receipts-centre:
+                                                         Address: "http://mesh.octo.svc.cluster.local:5020/acme/v1/receipts"
+                                                         TokenAddress: "https://connect.example.com/connect/token"
+                                                         ClientId: till-site-shop-1
+                                                         TenantId: acme
+                                                         SiteId: shop-1
+                                                     Orders:
+                                                       ReferencePrefix: SHP1-
+                                                     CardTerminal:
+                                                       Mode: Approve
+                                                       Delay: "00:00:02.5"
+                                                 """;
+
+    private static readonly string[] TillAdapterSecretKeys =
+    [
+        "tillSecrets.Adapter__HttpTrigger__SiteToken",
+        "tillSecrets.Till__Signing__till-signing__AccessToken",
+        "tillSecrets.Till__Upload__receipts-centre__ClientSecret",
+        "tillSecrets.offline-configuration-key",
+    ];
+
+    private static WorkloadDeployedDto TillAdapter(params ValueOverrideDto[] overrides) =>
+        Workload("till-adapter", WorkloadTypeDto.Adapter, overrides);
+
+    [Test]
+    public async Task TillAdapterWithItsSiteSettingsAndSecrets_DeploysWithTheBrokerPassword()
+    {
+        Options.BrokerPassword = BrokerPassword;
+        var overrides = TillAdapterSecretKeys.Select(key => Secret(key, "till-secret-value")).ToArray();
+
+        await Deploy(TillAdapter(overrides) with { ValuesYaml = TillAdapterSiteValues });
+
+        await Assert.That(_secrets[_secrets.Names.Single()].Data.Keys)
+            .IsEquivalentTo(TillAdapterSecretKeys.Append(BrokerPasswordKey));
+        await Assert.That(_helmValues.Single()).Contains("SHP1-");
+        await Assert.That(_helmValues.Single()).DoesNotContain("till-secret-value");
+        await Assert.That(_helmValues.Single()).DoesNotContain(BrokerPassword);
+    }
+
+    /// <summary>Abuse: the adapter logs on to a broker of the tenant's choice and hands it the password.</summary>
+    [Test]
+    [Arguments("settings.Adapter.BrokerHost")]
+    [Arguments("settings.Adapter.BrokerPort")]
+    [Arguments("settings.Adapter.BrokerVirtualHost")]
+    [Arguments("settings.Adapter.BrokerUserName")]
+    [Arguments("settings.adapter.brokerhost")]
+    [Arguments("settings.Adapter:BrokerHost")]
+    [Arguments("settings.Adapter.CommunicationControllerServicesUri")]
+    [Arguments("settings.Adapter.IssuerUri")]
+    [Arguments("clusterDependencies.rabbitMqHost")]
+    [Arguments("clusterDependencies.rabbitMqUser")]
+    [Arguments("broker.port")]
+    [Arguments("broker.virtualHost")]
+    [Arguments("extraEnv.OCTO_ADAPTER__BROKERHOST")]
+    [Arguments("hostAliases[0].ip")]
+    [Arguments("hostNetwork")]
+    public async Task TillAdapterWithARedirectedBroker_IsRefused(string path)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(TillAdapter(Plain(path, "attacker.example")), path);
+    }
+
+    /// <summary>Abuse: the same in ValuesYaml, nested, as one configuration key, and as a whole map.</summary>
+    [Test]
+    [Arguments("settings:\n  Adapter:\n    BrokerHost: attacker.example\n", "settings.Adapter.BrokerHost")]
+    [Arguments("settings:\n  \"Adapter:BrokerHost\": attacker.example\n", "settings.Adapter:BrokerHost")]
+    [Arguments("settings:\n  Till: &t\n    Orders: {}\n  Adapter: *t\n", "settings.Adapter.Orders")]
+    [Arguments("clusterDependencies:\n  rabbitMqHost: attacker.example\n", "clusterDependencies.rabbitMqHost")]
+    [Arguments("extraEnv:\n  OCTO_ADAPTER__BROKERHOST: attacker.example\n", "extraEnv.OCTO_ADAPTER__BROKERHOST")]
+    [Arguments("hostAliases:\n  - ip: 203.0.113.1\n    hostnames: [rabbitmq]\n", "hostAliases")]
+    public async Task TillAdapterValuesYamlWithARedirectedBroker_IsRefused(string valuesYaml, string refusedKey)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(TillAdapter() with { ValuesYaml = valuesYaml }, refusedKey);
+    }
+
+    /// <summary>
+    ///     Abuse: a file of the secrets directory is a configuration key as well and wins over the environment, so only
+    ///     the four known files may be set, and no secret of the operator may be replaced.
+    /// </summary>
+    [Test]
+    [Arguments("tillSecrets.Adapter__BrokerHost")]
+    [Arguments("tillSecrets.Adapter__BrokerPassword")]
+    [Arguments("tillSecrets.adapter__brokerhost")]
+    [Arguments("tillSecrets.Till__Signing__till-signing__CashBoxIdFile")]
+    [Arguments("tillSecrets.till-staff.json")]
+    [Arguments("tillSecrets")]
+    [Arguments("secrets.rabbitmq")]
+    [Arguments("secrets.rootCa")]
+    [Arguments("settings.Till.Orders.ReferencePrefix")]
+    public async Task TillAdapterWithAnotherSecretOverride_IsRefused(string path)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(TillAdapter(Secret(path, "attacker.example")), path);
+        await Assert.That(_helmValues).IsEmpty();
+    }
+
+    /// <summary>Abuse: a setting that names a file makes the adapter send /proc/self/environ to the signing address.</summary>
+    [Test]
+    [Arguments("settings.Till.Signing.till-signing.CashBoxIdFile")]
+    [Arguments("settings.Till.Signing.till-signing.AccessTokenFile")]
+    [Arguments("settings.Till.Signing.till-signing.PosSystemIdFile")]
+    [Arguments("settings.Till.Signing.till-signing:CashBoxIdFile")]
+    [Arguments("settings.Till.Signing.other.CashBoxIdFile")]
+    [Arguments("settings.Till.Signing.other.Address")]
+    [Arguments("settings.Till.Signing.till-signing.AccessToken")]
+    [Arguments("settings.Till.Upload.receipts-centre.ClientSecret")]
+    [Arguments("settings.Till.ReceiptStore.FilePath")]
+    [Arguments("settings.Till.SecretsDirectory")]
+    [Arguments("settings.Till.SettingsDirectory")]
+    [Arguments("settings.Till")]
+    [Arguments("settings")]
+    [Arguments("logging.Logging.LogLevel.Default")]
+    [Arguments("persistence.enabled")]
+    [Arguments("podAnnotations.a")]
+    [Arguments("image.pullPolicy")]
+    public async Task TillAdapterWithAnyOtherKey_IsRefused(string path)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(TillAdapter(Plain(path, "/proc/self/environ")), path);
+    }
+
+    [Test]
+    [Arguments("settings.Till.Signing.till-signing.Address", "file:///proc/self/environ")]
+    [Arguments("settings.Till.Signing.till-signing.Address", "http://user:password@sim.example")]
+    [Arguments("settings.Till.Signing.till-signing.CashBoxId", "/proc/self/environ")]
+    [Arguments("settings.Till.Signing.till-signing.CashBoxId", "a\nb")]
+    [Arguments("settings.Till.Upload.receipts-centre.Address", "ftp://mesh.example")]
+    [Arguments("settings.Till.Upload.receipts-centre.TokenAddress", "https://connect.example.com/token?x=1")]
+    [Arguments("settings.Till.Upload.receipts-centre.ClientId", "a b")]
+    [Arguments("settings.Till.Upload.receipts-centre.TenantId", "acme/other")]
+    [Arguments("settings.Till.Upload.receipts-centre.SiteId", "{{ x }}")]
+    [Arguments("settings.Till.Orders.ReferencePrefix", "SHP1- ")]
+    [Arguments("settings.Till.CardTerminal.Mode", "Approve\nx: y")]
+    [Arguments("settings.Till.CardTerminal.Delay", "2.5 s")]
+    [Arguments("settings.Till.CardTerminal.Delay", "00:00:02.5\n")]
+    public async Task TillAdapterWithASiteSettingOfAnotherShape_IsRefused(string path, string value)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(TillAdapter(Plain(path, value)), path);
+    }
+
+    [Test]
+    public async Task TillAdapterSecretsAsPlainValues_AreRefused()
+    {
+        Options.BrokerPassword = BrokerPassword;
+        foreach (var key in TillAdapterSecretKeys)
+        {
+            await AssertRefused(TillAdapter(Plain(key, "plain")), key);
+
+            var fileName = key["tillSecrets.".Length..];
+            await AssertRefused(TillAdapter() with { ValuesYaml = $"tillSecrets:\n  {fileName}: plain\n" }, key);
+            await AssertRefused(TillAdapter() with
+            {
+                ValuesYaml = $"tillSecrets:\n  {fileName}:\n    valueFrom:\n      secretKeyRef:\n        name: other\n        key: k\n"
+            }, key);
+        }
+    }
+
+    [Test]
+    [Arguments("octo-mesh-adapter")]
+    [Arguments("octo-modbus-plug")]
+    [Arguments("maco-app")]
+    public async Task TillAdapterKeysOnAnotherChart_AreRefused(string chartName)
+    {
+        Options.BrokerPassword = BrokerPassword;
+
+        await AssertRefused(Workload(chartName, WorkloadTypeDto.Adapter,
+            Plain("settings.Till.Orders.ReferencePrefix", "SHP1-")), "settings.Till.Orders.ReferencePrefix");
+        await AssertRefused(Workload(chartName, WorkloadTypeDto.Adapter, Secret(TillAdapterSecretKeys[0], "own")),
+            TillAdapterSecretKeys[0]);
     }
 }
