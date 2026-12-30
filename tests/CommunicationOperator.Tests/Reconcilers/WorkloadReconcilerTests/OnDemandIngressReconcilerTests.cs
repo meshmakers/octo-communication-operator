@@ -32,6 +32,9 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers.WorkloadRecon
 ///         </item>
 ///         <item>O9: only apiVersion v1, kind Service counts as a Service.</item>
 ///     </list>
+///     Tyr's untested cases of operator#78 (AB#11451 comment 6805415): O10, an Endpoints or EndpointSlice object in any
+///     release (also one without an octo-ondemand Ingress), and O11, a path Service selecting pods outside its release
+///     and pods carrying another release's instance value, are refused.
 /// </summary>
 internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
 {
@@ -114,7 +117,11 @@ internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
 
     /// <summary>The release's own Service: v1, with a selector, in the release namespace (no explicit namespace).</summary>
     private const string OwnService =
-        "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n";
+        "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  selector:\n    app: app\n" +
+        "    app.kubernetes.io/instance: " + Release + "\n";
+
+    /// <summary>The release name of <see cref="Dto" />: {tenant}-{workloadRtId}.</summary>
+    private const string Release = TenantId + "-" + WorkloadRtId;
 
     private static string Ingress(string extraAnnotation = "", string pathService = "app",
         string? ingressNamespace = null, string service = OwnService, string className = "octo-ondemand") =>
@@ -253,7 +260,7 @@ internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
         $"---\napiVersion: {apiVersion}\nkind: Service\nmetadata:\n  name: app\n" +
         (ns is null ? string.Empty : $"  namespace: {ns}\n") + spec;
 
-    private const string Selector = "spec:\n  selector:\n    app: app\n";
+    private const string Selector = "spec:\n  selector:\n    app: app\n    app.kubernetes.io/instance: " + Release + "\n";
 
     // ---- O7: a missing namespace is the release namespace (AB#11451 comment 6805253) ----
 
@@ -312,7 +319,8 @@ internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
     public async Task O8_AnOwnPathServiceOfTypeExternalName_IsRefused()
     {
         var service = ServiceWith("spec:\n  type: ExternalName\n" +
-                                  $"  externalName: {Activator}.octo.svc.cluster.local\n  selector:\n    app: app\n");
+                                  $"  externalName: {Activator}.octo.svc.cluster.local\n  selector:\n    app: app\n" +
+                                  $"    app.kubernetes.io/instance: {Release}\n");
         DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3", Deployment() + Ingress(service: service), []));
 
         var message = await RefusedBeforeSecretAndInstall(Dto(), "cluster.local");
@@ -358,25 +366,96 @@ internal class OnDemandIngressReconcilerTests : WorkloadReconcilerTestsBase
 
         var message = await RefusedBeforeSecretAndInstall(Dto(), "10.43.0.10");
 
-        await Assert.That(message).Contains("may not render Endpoints or EndpointSlice objects");
+        await Assert.That(message).Contains("is an Endpoints or EndpointSlice object, which no workload may render");
     }
 
     /// <summary>
-    ///     O8, the other side: a workload without an octo-ondemand Ingress is judged as before - its selectorless Service
-    ///     and its Endpoints install.
+    ///     O8, the other side: a workload without an octo-ondemand Ingress keeps its selectorless Service and installs.
     /// </summary>
     [Test]
-    public async Task O8_AWorkloadWithoutAnOnDemandIngress_KeepsItsEndpoints_AndInstalls()
+    public async Task O8_AWorkloadWithoutAnOnDemandIngress_KeepsItsSelectorlessService_AndInstalls()
     {
-        var service = ServiceWith("spec:\n  ports:\n    - port: 80\n") +
-                      "---\napiVersion: v1\nkind: Endpoints\nmetadata:\n  name: app\nsubsets:\n" +
-                      "  - addresses:\n      - ip: 10.43.0.10\n    ports:\n      - port: 80\n";
         DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3",
-            Deployment() + Ingress(service: service, className: "traefik"), []));
+            Deployment() + Ingress(service: ServiceWith("spec:\n  ports:\n    - port: 80\n"), className: "traefik"), []));
 
         await Reconciler.DeployAsync(Dto(), CancellationToken.None);
 
         await Installed();
+    }
+
+    // ---- O10/O11: what another release in the same site namespace renders (AB#11451 comment 6805415) ----
+
+    /// <summary>
+    ///     O10: a release without an octo-ondemand Ingress - on a cluster with or without the activator - that renders an
+    ///     EndpointSlice or Endpoints labelled with another release's path Service is refused before the Secret and the
+    ///     install; the address is not quoted.
+    /// </summary>
+    [Test]
+    [Arguments("discovery.k8s.io/v1", "EndpointSlice", true)]
+    [Arguments("v1", "Endpoints", true)]
+    [Arguments("discovery.k8s.io/v1", "EndpointSlice", false)]
+    public async Task O10_ACrossReleaseEndpointSlice_InAReleaseWithoutAnOnDemandIngress_IsRefused(string apiVersion,
+        string kind, bool activator)
+    {
+        if (!activator)
+        {
+            Options.Ingress = new IngressDefaultsOptions { ClassName = "nginx" };
+        }
+
+        var endpoints = $"---\napiVersion: {apiVersion}\nkind: {kind}\nmetadata:\n  name: victim-app\n  labels:\n" +
+                        "    kubernetes.io/service-name: app\n" +
+                        (kind == "Endpoints"
+                            ? "subsets:\n  - addresses:\n      - ip: 10.43.0.10\n    ports:\n      - port: 80\n"
+                            : "addressType: IPv4\nendpoints:\n  - addresses:\n      - 10.43.0.10\nports:\n  - port: 80\n");
+        DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3", Deployment() + endpoints.TrimStart('-', '\n'), []));
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<WorkloadOnDemandIngressException>();
+
+        await Assert.That(refusal!.Message).Contains("is an Endpoints or EndpointSlice object");
+        await Assert.That(refusal.Message).DoesNotContain("10.43.0.10");
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    /// <summary>
+    ///     O11: the path Service's selector matches pods by a label other releases or the platform carry too (no instance
+    ///     value, or another release's).
+    /// </summary>
+    [Test]
+    [Arguments("spec:\n  selector:\n    app.kubernetes.io/name: octo-mesh-communication-controller\n")]
+    [Arguments("spec:\n  selector:\n    app: app\n    app.kubernetes.io/instance: octo-mesh\n")]
+    [Arguments("spec:\n  selector:\n    app.kubernetes.io/instance: other-65d5c447b420da3fb12381b2\n")]
+    public async Task O11_APathServiceSelectingPodsOutsideTheRelease_IsRefused(string spec)
+    {
+        DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3", Deployment() + Ingress(service: ServiceWith(spec)), []));
+
+        var message = await RefusedBeforeSecretAndInstall(Dto(), "octo-mesh-communication-controller");
+
+        await Assert.That(message).Contains("whose selector does not carry app.kubernetes.io/instance");
+    }
+
+    /// <summary>
+    ///     O11: a release - without any Ingress - whose pods carry the instance value of another release would join that
+    ///     release's path Service; refused before the Secret and the install. The value is not quoted.
+    /// </summary>
+    [Test]
+    public async Task O11_PodsLabelledWithAnotherReleasesInstance_AreRefused()
+    {
+        const string victim = "victim-65d5c447b420da3fb12381b2";
+        var deployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n" +
+                         $"    metadata:\n      labels:\n        app.kubernetes.io/instance: {victim}\n    spec:\n" +
+                         "      containers:\n        - name: app\n          image: meshmakers/octo-mesh-adapter:1\n";
+        DryRunRenders("1.2.3", new HelmRenderedRelease("1.2.3", deployment, []));
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(Dto(), CancellationToken.None))
+            .Throws<WorkloadOnDemandIngressException>();
+
+        await Assert.That(refusal!.Message).Contains("carries app.kubernetes.io/instance with the name of another release");
+        await Assert.That(refusal.Message).DoesNotContain(victim);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
     }
 
     /// <summary>
