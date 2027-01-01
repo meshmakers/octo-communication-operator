@@ -1,3 +1,5 @@
+using System.Net;
+using k8s.Autorest;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Helm;
 using Meshmakers.Octo.Communication.Operator.Options;
@@ -70,13 +72,13 @@ internal class TraefikBodyLimitReconcilerTests : WorkloadReconcilerTestsBase
                 return new HelmRenderedRelease("1.2.3", manifest, []);
             });
 
-    private static WorkloadDeployedDto Dto() => new()
+    private static WorkloadDeployedDto Dto(WorkloadTypeDto workloadType = WorkloadTypeDto.Application) => new()
     {
         TenantId = TenantId,
         DeploymentSiteRtId = DeploymentSiteRtId,
         WorkloadRtId = WorkloadRtId,
         WorkloadName = WorkloadName,
-        WorkloadType = WorkloadTypeDto.Application,
+        WorkloadType = workloadType,
         RepositoryUrl = "https://meshmakers.github.io/charts",
         ChartName = "voest-app",
         ChartVersion = "1.2.3",
@@ -134,6 +136,36 @@ internal class TraefikBodyLimitReconcilerTests : WorkloadReconcilerTestsBase
             .Throws<WorkloadTraefikBodyLimitException>();
 
         await Assert.That(refusal!.Message).Contains("middlewares.traefik.io");
+        await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
+        await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task AForbiddenMiddlewareWrite_InANamespaceWithoutTheRole_NamesTheNamespaceAndTheChartValue()
+    {
+        // AB#10485 F2: the chart's Role for middlewares.traefik.io exists only in the deployment site namespace and
+        // in operator.ingress.middlewareNamespaces. An adapter pool in a platform namespace not listed there gets a
+        // 403; the deploy fails closed and says which namespace to add.
+        const string platformNamespace = "octo-platform";
+        Options.PlatformNamespace = platformNamespace;
+        DryRunRenders(Ingress("    traefik.ingress.kubernetes.io/router.middlewares: " + platformNamespace + "-" +
+                              MiddlewareName + "@kubernetescrd\n"));
+        Gateway.ApplyTraefikMiddlewareAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<object>(),
+                Arg.Any<CancellationToken>())
+            .ThrowsAsync(new HttpOperationException("Forbidden")
+            {
+                Response = new HttpResponseMessageWrapper(new HttpResponseMessage(HttpStatusCode.Forbidden), string.Empty),
+            });
+        var workload = Dto(WorkloadTypeDto.AdapterPool);
+
+        var refusal = await Assert.That(async () => await Reconciler.DeployAsync(workload, CancellationToken.None))
+            .Throws<WorkloadTraefikBodyLimitException>();
+
+        await Assert.That(refusal!.Message).Contains("'" + platformNamespace + "'");
+        await Assert.That(refusal.Message).Contains("operator.ingress.middlewareNamespaces");
+        await Gateway.Received(1).ApplyTraefikMiddlewareAsync(platformNamespace, MiddlewareName, Arg.Any<object>(),
+            Arg.Any<CancellationToken>());
         await Gateway.DidNotReceiveWithAnyArgs().CreateSecretAsync(default!, default!, default);
         await Helm.DidNotReceiveWithAnyArgs().UpgradeInstallAsync(default!, default!, default!, default!, default!,
             default!, default, default, default);

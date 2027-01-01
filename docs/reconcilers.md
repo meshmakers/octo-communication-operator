@@ -123,7 +123,8 @@ the `WorkloadReconciler` over the `helm` CLI.
         `buffering.maxRequestBodyBytes` = `Ingress.BodySize`, default `25m`,
         `disableResponseBuffer: true`, annotation `kubernetes.io/ingress.class`
         = the cluster class), so it exists before the Ingress that references
-        it. A refused write (no CRD, no RBAC on `middlewares.traefik.io`) fails
+        it. A refused write (no CRD, no RBAC on `middlewares.traefik.io`; a 403 names
+        the namespace and the chart value `operator.ingress.middlewareNamespaces`) fails
         the deploy; undeploy deletes the Middleware after `helm uninstall`.
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the

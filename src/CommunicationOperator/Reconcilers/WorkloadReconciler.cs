@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using k8s.Autorest;
 using k8s.Models;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Common;
@@ -1035,6 +1037,19 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == HttpStatusCode.Forbidden)
+        {
+            // AB#10485 F2: the chart grants middlewares.traefik.io only by a Role in the deployment site namespace and
+            // in each namespace of operator.ingress.middlewareNamespaces, never cluster-wide.
+            _logger.LogError(ex,
+                "Traefik body limit: writing the Middleware '{Middleware}' of release '{Release}' in namespace '{Namespace}' was forbidden; the deploy is refused",
+                name, release, ns);
+            throw new WorkloadTraefikBodyLimitException(
+                $"The Traefik body-size Middleware '{name}' of '{workload.WorkloadName}' could not be written: the " +
+                $"operator may not write middlewares.traefik.io in namespace '{ns}' (403 Forbidden), so the workload " +
+                "is not deployed without its request body limit. Add the namespace to the chart value " +
+                "operator.ingress.middlewareNamespaces of the octo-mesh-communication-operator chart.");
         }
         catch (Exception ex)
         {
