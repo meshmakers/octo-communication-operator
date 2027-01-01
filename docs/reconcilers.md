@@ -117,7 +117,9 @@ the `WorkloadReconciler` over the `helm` CLI.
         refuses every Ingress of the dry run (manifest and hooks) that does not
         list that reference or does not use the cluster's `Ingress.ClassName`,
         every Traefik `IngressRoute` route without the Middleware, and any
-        rendered Middleware of that name. After every check, and before the
+        rendered Traefik Middleware named `*-body-size` (any release), any
+        Gateway API route, and every Ingress while `Ingress.ClassName` is
+        empty. After every check, and before the
         operator Secret and `helm upgrade`, the operator applies the Middleware
         `<release>-body-size` (`traefik.io/v1alpha1`, server-side apply:
         `buffering.maxRequestBodyBytes` = `Ingress.BodySize`, default `25m`,

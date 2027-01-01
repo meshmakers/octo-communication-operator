@@ -25,7 +25,8 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///         </item>
 ///         <item>
 ///             the check of the dry-run render refuses any Ingress that does not reference it or uses another class, any
-///             IngressRoute route without it, and any rendered Middleware of that name.
+///             IngressRoute route without it, any rendered Middleware of the name shape <c>*-body-size</c>, any Gateway
+///             API route, and every Ingress while the cluster sets no class.
 ///         </item>
 ///     </list>
 ///     Invariant: under Traefik no workload Ingress is served without the cluster's body limit, and no workload value can
@@ -72,14 +73,15 @@ public static class WorkloadTraefikBodyLimit
     public sealed record Settings(string BodySize, long MaxRequestBodyBytes, string? IngressClass);
 
     /// <summary>
-    ///     The settings in force: <c>null</c> unless the controller is Traefik and the HTTP activator is not configured.
+    ///     The settings in force: <c>null</c> unless the controller is Traefik and the HTTP activator is not in force (a
+    ///     malformed activator setting keeps the limit: the activator is off then, and its Ingresses are refused).
     ///     The size is <see cref="IngressDefaultsOptions.BodySize" />, else the cluster's nginx <c>proxy-body-size</c>
     ///     annotation, else <see cref="DefaultBodySize" />; a malformed value falls back to the default (fail closed: the
     ///     limit stays, <see cref="Problem" /> names the value for the startup WARN).
     /// </summary>
     public static Settings? Resolve(IngressDefaultsOptions ingress)
     {
-        if (ingress.ResolveController() != "traefik" || !string.IsNullOrWhiteSpace(ingress.OnDemand.ActivatorService))
+        if (ingress.ResolveController() != "traefik" || WorkloadOnDemandIngress.Resolve(ingress) is not null)
         {
             return null;
         }
@@ -91,11 +93,11 @@ public static class WorkloadTraefikBodyLimit
     }
 
     /// <summary>
-    ///     The malformed body size setting (name only), or <c>null</c>. Only under Traefik without the activator.
+    ///     The malformed body size setting (name only), or <c>null</c>. Only under Traefik without a working activator.
     /// </summary>
     public static string? Problem(IngressDefaultsOptions ingress)
     {
-        if (ingress.ResolveController() != "traefik" || !string.IsNullOrWhiteSpace(ingress.OnDemand.ActivatorService))
+        if (ingress.ResolveController() != "traefik" || WorkloadOnDemandIngress.Resolve(ingress) is not null)
         {
             return null;
         }
@@ -250,10 +252,18 @@ public static class WorkloadTraefikBodyLimit
                 case "IngressRoute":
                     violations.AddRange(IngressRouteViolations(obj, releaseNamespace, middlewareName));
                     break;
+                // Any release's name, not only this one's: releases share the namespace, and a Middleware another
+                // release rendered under this suffix would be co-owned by its helm release (upgrade, uninstall).
                 case "Middleware" when IsTraefikApi(Scalar(obj, "apiVersion")) &&
                                        Child(obj, "metadata") is YamlMappingNode metadata &&
-                                       Scalar(metadata, "name")?.Trim() == middlewareName:
-                    violations.Add($"{Shown(obj)} takes the name of the operator's body-size Middleware");
+                                       Scalar(metadata, "name")?.Trim() is { } renderedName &&
+                                       renderedName.EndsWith(NameSuffix, StringComparison.OrdinalIgnoreCase):
+                    violations.Add($"{Shown(obj)} takes the name shape of the operator's body-size Middlewares (*{NameSuffix})");
+                    break;
+                // Tyr: a Gateway API route is served by Traefik's Gateway provider without the Middleware.
+                case { } kind when kind.EndsWith("Route", StringComparison.Ordinal) &&
+                                   IsGatewayApi(Scalar(obj, "apiVersion")):
+                    violations.Add($"{Shown(obj)} is a Gateway API route, which does not carry the body-size Middleware");
                     break;
             }
         }
@@ -270,7 +280,13 @@ public static class WorkloadTraefikBodyLimit
 
         // The class: a Traefik cluster may also serve other classes (the octo-ondemand class through its ingress-nginx
         // provider, which ignores router.middlewares and reads nginx body sizes). Only the cluster's class carries the limit.
-        if (settings.IngressClass is not null)
+        // Without Operator:Ingress:ClassName no Ingress can be judged (during a migration ingress-nginx may still serve
+        // the default or another class): fail closed.
+        if (settings.IngressClass is null)
+        {
+            yield return $"{name} cannot be judged: Operator:Ingress:ClassName is not set under Traefik";
+        }
+        else
         {
             var specClass = spec is null ? null : Child(spec, "ingressClassName");
             var legacyClasses = annotations?.Children
@@ -353,6 +369,10 @@ public static class WorkloadTraefikBodyLimit
         return ns is null || (ns is YamlScalarNode { Value: var text } &&
                               (string.IsNullOrWhiteSpace(text) || text.Trim() == releaseNamespace));
     }
+
+    private static bool IsGatewayApi(string? apiVersion) =>
+        apiVersion is not null &&
+        apiVersion.Trim().StartsWith("gateway.networking.k8s.io/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsTraefikApi(string? apiVersion) =>
         apiVersion is not null &&

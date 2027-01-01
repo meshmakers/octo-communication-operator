@@ -53,6 +53,9 @@ public sealed class IngressControllerStartupCheck(
         "Ingress controller traefik (AB#10485): the HTTP activator runs on the Ingress class octo-ondemand for every workload";
 
     /// <summary>The WARN line for a malformed body size; the arguments name the setting and the size used instead.</summary>
+    public const string BodyLimitNoClassMessage =
+        "Ingress controller traefik (AB#10485): Operator:Ingress:ClassName is not set, so every workload Ingress is refused until it is";
+
     public const string BodyLimitProblemMessage =
         "Ingress controller traefik (AB#10485): {Problem}; every workload Ingress is limited to {DefaultBodySize}";
 
@@ -87,6 +90,11 @@ public sealed class IngressControllerStartupCheck(
         if (Reconcilers.WorkloadTraefikBodyLimit.Problem(ingress) is { } bodyLimitProblem)
         {
             logger.LogWarning(BodyLimitProblemMessage, bodyLimitProblem, Reconcilers.WorkloadTraefikBodyLimit.DefaultBodySize);
+        }
+
+        if (Reconcilers.WorkloadTraefikBodyLimit.Resolve(ingress) is { IngressClass: null })
+        {
+            logger.LogWarning("{Message}", BodyLimitNoClassMessage);
         }
 
         var dropped = ingress.Annotations

@@ -439,7 +439,7 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
             new V1Patch(KubernetesJson.Serialize(resource), V1Patch.PatchType.ApplyPatch),
             Reconcilers.WorkloadTraefikBodyLimit.MiddlewareGroup, Reconcilers.WorkloadTraefikBodyLimit.MiddlewareVersion,
             @namespace, Reconcilers.WorkloadTraefikBodyLimit.MiddlewarePlural, name,
-            fieldManager: "communication-operator", force: true, cancellationToken: cancellationToken);
+            fieldManager: FieldManagerName, force: true, cancellationToken: cancellationToken);
 
     public async Task<bool> DeleteTraefikMiddlewareAsync(string @namespace, string name,
         CancellationToken cancellationToken = default)

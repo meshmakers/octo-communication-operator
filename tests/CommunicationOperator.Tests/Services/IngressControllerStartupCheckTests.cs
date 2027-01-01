@@ -89,6 +89,18 @@ internal class IngressControllerStartupCheckTests
     }
 
     [Test]
+    public async Task Traefik_WithoutAClassName_WarnsThatEveryWorkloadIngressIsRefused()
+    {
+        var entries = await RunAsync(null, "traefik");
+        var withClass = await RunAsync("traefik", "traefik");
+
+        var warning = entries.Single(entry => entry.Message == IngressControllerStartupCheck.BodyLimitNoClassMessage);
+        await Assert.That(warning.Level).IsEqualTo(LogLevel.Warning);
+        await Assert.That(withClass.Any(entry => entry.Message == IngressControllerStartupCheck.BodyLimitNoClassMessage))
+            .IsFalse();
+    }
+
+    [Test]
     public async Task Traefik_NamesTheLeftOutAnnotations_WithoutTheirValues()
     {
         var entries = await RunAsync("traefik", null,

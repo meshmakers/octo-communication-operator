@@ -20,6 +20,10 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers;
 ///         <item>B6: the release renders a Middleware of the operator's name (with a higher limit) - refused.</item>
 ///         <item>B7: a size of 0 (nginx: no limit) or a malformed size - the default 25m applies.</item>
 ///         <item>B8: a hook renders an Ingress without the annotation - refused.</item>
+///         <item>B9: the release renders a Middleware named after another release's body-size Middleware - refused.</item>
+///         <item>B10: the release renders a Gateway API route, which Traefik would serve without the Middleware - refused.</item>
+///         <item>B11: Operator:Ingress:ClassName is empty under Traefik - every Ingress is refused (fail closed).</item>
+///         <item>B12: a malformed activator setting (the activator is off) keeps the body limit.</item>
 ///     </list>
 /// </summary>
 internal class WorkloadTraefikBodyLimitTests
@@ -123,10 +127,9 @@ internal class WorkloadTraefikBodyLimitTests
     public async Task OnDemand_WorkloadsAreUnaffected()
     {
         // With the activator configured every workload Ingress runs on octo-ondemand, whose body size the
-        // octo-ondemand pin sets; also a malformed activator setting turns no body-size Middleware on.
+        // octo-ondemand pin sets (a malformed activator setting: B12).
         await Assert.That(WorkloadTraefikBodyLimit.Resolve(Traefik(activator: "octo-mesh-communication-controller-services")))
             .IsNull();
-        await Assert.That(WorkloadTraefikBodyLimit.Resolve(Traefik(activator: "Not A Service"))).IsNull();
         await Assert.That(WorkloadTraefikBodyLimit.PinnedValuesYaml(null, ReleaseNamespace, Release, "ingress: {}\n"))
             .IsNull();
         await Assert.That(WorkloadTraefikBodyLimit.Violations(
@@ -244,6 +247,56 @@ internal class WorkloadTraefikBodyLimitTests
 
         await Assert.That(Judge(middleware)).HasSingleItem();
         await Assert.That(Judge(otherName)).IsEmpty();
+    }
+
+    [Test]
+    public async Task B9_AMiddlewareNamedAfterAnotherRelease_IsRefused()
+    {
+        // Releases share the namespace: another release's Middleware name would be co-owned by this release's helm.
+        var foreign = "apiVersion: traefik.io/v1alpha1\nkind: Middleware\nmetadata:\n  name: other-65d5c447b420da3fb12381b2" +
+                      "-body-size\nspec:\n  buffering:\n    maxRequestBodyBytes: 1073741824\n";
+        var anyCase = "apiVersion: traefik.io/v1alpha1\nkind: Middleware\nmetadata:\n  name: x-Body-Size\nspec: {}\n";
+
+        await Assert.That(Judge(foreign)).HasSingleItem();
+        await Assert.That(Judge(anyCase)).HasSingleItem();
+    }
+
+    [Test]
+    public async Task B10_AGatewayApiRoute_IsRefused()
+    {
+        var httpRoute = "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: app\nspec:\n" +
+                        "  rules:\n    - backendRefs:\n        - name: app\n          port: 80\n";
+        var grpcRoute = "apiVersion: gateway.networking.k8s.io/v1\nkind: GRPCRoute\nmetadata:\n  name: app\nspec: {}\n";
+        var otherGroup = "apiVersion: example.com/v1\nkind: HTTPRoute\nmetadata:\n  name: app\nspec: {}\n";
+
+        await Assert.That(Judge(httpRoute)).HasSingleItem();
+        await Assert.That(Judge(grpcRoute)).HasSingleItem();
+        await Assert.That(Judge(otherGroup)).IsEmpty();
+        // Nothing of it under ingress-nginx.
+        await Assert.That(WorkloadTraefikBodyLimit.Violations(new HelmRenderedRelease("1.0.0", httpRoute, []), null,
+            ReleaseNamespace, Release)).IsEmpty();
+    }
+
+    [Test]
+    public async Task B11_WithoutAClassName_EveryIngressIsRefused()
+    {
+        var noClass = WorkloadTraefikBodyLimit.Resolve(Traefik(className: ""));
+        var withReference = "    traefik.ingress.kubernetes.io/router.middlewares: " + Reference + "\n";
+
+        await Assert.That(noClass).IsNotNull();
+        await Assert.That(noClass!.IngressClass).IsNull();
+        await Assert.That(Judge(Ingress(withReference, "nginx"), noClass)).IsNotEmpty();
+        await Assert.That(Judge(Ingress(withReference), noClass)).IsNotEmpty();
+    }
+
+    [Test]
+    public async Task B12_AMalformedActivatorSetting_KeepsTheBodyLimit()
+    {
+        // The activator is off with a malformed setting (its Ingresses are refused), so the Traefik class keeps its limit.
+        var settings = WorkloadTraefikBodyLimit.Resolve(Traefik(activator: "Not A Service"));
+
+        await Assert.That(settings).IsNotNull();
+        await Assert.That(settings!.MaxRequestBodyBytes).IsEqualTo(25L * 1024 * 1024);
     }
 
     [Test]
