@@ -578,7 +578,7 @@ public static class WorkloadOnDemandIngress
     private static bool IsOnDemandClass(string? value) =>
         value is not null && value.Trim().Equals(ClassName, StringComparison.OrdinalIgnoreCase);
 
-    private static YamlMappingNode? ChartIngress(string? chartDefaultValues)
+    internal static YamlMappingNode? ChartIngress(string? chartDefaultValues)
     {
         if (string.IsNullOrWhiteSpace(chartDefaultValues))
         {

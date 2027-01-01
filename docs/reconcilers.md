@@ -108,6 +108,23 @@ the `WorkloadReconciler` over the `helm` CLI.
         no `Endpoints`/`EndpointSlice` and no release-shaped
         `app.kubernetes.io/instance` value of another release (see
         [configuration](configuration.md), `Ingress.OnDemand`).
+     - `values-traefik-body-size.yaml` (AB#10485, Tyr's F1; only under
+        Traefik without `Ingress.OnDemand.ActivatorService` and a chart with an
+        `ingress` section; highest): pins
+        `traefik.ingress.kubernetes.io/router.middlewares` to
+        `<namespace>-<release>-body-size@kubernetescrd`, so no workload layer
+        can drop or replace it. `WorkloadTraefikBodyLimit.Violations` then
+        refuses every Ingress of the dry run (manifest and hooks) that does not
+        list that reference or does not use the cluster's `Ingress.ClassName`,
+        every Traefik `IngressRoute` route without the Middleware, and any
+        rendered Middleware of that name. After every check, and before the
+        operator Secret and `helm upgrade`, the operator applies the Middleware
+        `<release>-body-size` (`traefik.io/v1alpha1`, server-side apply:
+        `buffering.maxRequestBodyBytes` = `Ingress.BodySize`, default `25m`,
+        `disableResponseBuffer: true`, annotation `kubernetes.io/ingress.class`
+        = the cluster class), so it exists before the Ingress that references
+        it. A refused write (no CRD, no RBAC on `middlewares.traefik.io`) fails
+        the deploy; undeploy deletes the Middleware after `helm uninstall`.
   4. `helm pull` downloads the chart once; then
      `helm upgrade --install --dry-run=server -o json` on that archive and the
      checks of the rendered manifest, the hooks and the `crds/` files (see below).

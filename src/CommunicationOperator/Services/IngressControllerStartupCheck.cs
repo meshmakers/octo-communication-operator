@@ -52,6 +52,10 @@ public sealed class IngressControllerStartupCheck(
     public const string OnDemandActiveMessage =
         "Ingress controller traefik (AB#10485): the HTTP activator runs on the Ingress class octo-ondemand for every workload";
 
+    /// <summary>The WARN line for a malformed body size; the arguments name the setting and the size used instead.</summary>
+    public const string BodyLimitProblemMessage =
+        "Ingress controller traefik (AB#10485): {Problem}; every workload Ingress is limited to {DefaultBodySize}";
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -78,6 +82,11 @@ public sealed class IngressControllerStartupCheck(
         else if (onDemandActive)
         {
             logger.LogInformation("{Message}", OnDemandActiveMessage);
+        }
+
+        if (Reconcilers.WorkloadTraefikBodyLimit.Problem(ingress) is { } bodyLimitProblem)
+        {
+            logger.LogWarning(BodyLimitProblemMessage, bodyLimitProblem, Reconcilers.WorkloadTraefikBodyLimit.DefaultBodySize);
         }
 
         var dropped = ingress.Annotations

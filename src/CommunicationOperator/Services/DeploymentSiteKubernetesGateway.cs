@@ -432,4 +432,29 @@ public class DeploymentSiteKubernetesGateway : IDeploymentSiteKubernetesGateway
             return null;
         }
     }
+
+    public Task ApplyTraefikMiddlewareAsync(string @namespace, string name, object resource,
+        CancellationToken cancellationToken = default) =>
+        _kubernetesClient.CustomObjects.PatchNamespacedCustomObjectAsync(
+            new V1Patch(KubernetesJson.Serialize(resource), V1Patch.PatchType.ApplyPatch),
+            Reconcilers.WorkloadTraefikBodyLimit.MiddlewareGroup, Reconcilers.WorkloadTraefikBodyLimit.MiddlewareVersion,
+            @namespace, Reconcilers.WorkloadTraefikBodyLimit.MiddlewarePlural, name,
+            fieldManager: "communication-operator", force: true, cancellationToken: cancellationToken);
+
+    public async Task<bool> DeleteTraefikMiddlewareAsync(string @namespace, string name,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _kubernetesClient.CustomObjects.DeleteNamespacedCustomObjectAsync(
+                Reconcilers.WorkloadTraefikBodyLimit.MiddlewareGroup,
+                Reconcilers.WorkloadTraefikBodyLimit.MiddlewareVersion, @namespace,
+                Reconcilers.WorkloadTraefikBodyLimit.MiddlewarePlural, name, cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (HttpOperationException ex) when (ex.Response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+    }
 }

@@ -75,6 +75,19 @@ internal class IngressControllerStartupCheckTests
         await Assert.That(entries.Count).IsEqualTo(0);
     }
 
+    /// <summary>AB#10485 F1: a malformed body size (here the cluster's nginx annotation) warns by name, never by value.</summary>
+    [Test]
+    public async Task Traefik_AMalformedBodySize_WarnsWithoutTheValue()
+    {
+        var entries = await RunAsync("traefik", null, ("nginx.ingress.kubernetes.io/proxy-body-size", "9999mb"));
+
+        var warning = entries.Single(entry =>
+            entry.Message.Contains("is no size such as 25m", StringComparison.Ordinal));
+        await Assert.That(warning.Level).IsEqualTo(LogLevel.Warning);
+        await Assert.That(warning.Message).Contains("limited to 25m");
+        await Assert.That(warning.Message).DoesNotContain("9999mb");
+    }
+
     [Test]
     public async Task Traefik_NamesTheLeftOutAnnotations_WithoutTheirValues()
     {
