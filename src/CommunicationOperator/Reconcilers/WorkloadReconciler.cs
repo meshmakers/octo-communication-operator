@@ -350,8 +350,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                        string.Join("\n", onDemand.PinnedAnnotations.Select(entry => entry.Key + "=" + entry.Value));
         }
 
-        // AB#10485 (Tyr F1): the body-size Middleware and its pinned reference; absent with ingress-nginx and with the
-        // activator, so those clusters keep every fingerprint. A Traefik cluster redeploys each workload once.
+        // AB#10485 (Tyr F1): the body-size Middleware and its pinned reference; absent with ingress-nginx and while a valid
+        // activator setting is in force, so those clusters keep every fingerprint. A Traefik cluster redeploys each workload once.
         if (WorkloadTraefikBodyLimit.Resolve(options.Ingress) is { } bodyLimit)
         {
             setPart += "\n--bodylimit--\n" + bodyLimit.MaxRequestBodyBytes.ToString(CultureInfo.InvariantCulture) + "\n" +

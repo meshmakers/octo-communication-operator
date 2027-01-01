@@ -746,7 +746,8 @@ public class IngressDefaultsOptions
     /// <c>25m</c>; a malformed value (also <c>0</c>) falls back to <c>25m</c> with a WARN at startup. The operator writes a
     /// Traefik buffering Middleware per workload with this limit and references it from every workload Ingress
     /// (<see cref="Reconcilers.WorkloadTraefikBodyLimit"/>); no workload value can raise it. Not used with ingress-nginx
-    /// or while <see cref="IngressOnDemandOptions.ActivatorService"/> is set.
+    /// or while a valid <see cref="IngressOnDemandOptions.ActivatorService"/> setting is in force (a malformed one keeps
+    /// the limit).
     /// </summary>
     public string? BodySize { get; set; }
 

@@ -24,6 +24,8 @@ namespace Meshmakers.Octo.Communication.Operator.Tests.Reconcilers;
 ///         <item>B10: the release renders a Gateway API route, which Traefik would serve without the Middleware - refused.</item>
 ///         <item>B11: Operator:Ingress:ClassName is empty under Traefik - every Ingress is refused (fail closed).</item>
 ///         <item>B12: a malformed activator setting (the activator is off) keeps the body limit.</item>
+///         <item>B13 (Tyr T13): the release renders another Traefik kind (IngressRouteTCP/UDP, TLSOption,
+///         ServersTransport, TraefikService, its own Middleware), traefik.io or traefik.containo.us - refused.</item>
 ///     </list>
 /// </summary>
 internal class WorkloadTraefikBodyLimitTests
@@ -246,7 +248,8 @@ internal class WorkloadTraefikBodyLimitTests
         var otherName = "apiVersion: traefik.io/v1alpha1\nkind: Middleware\nmetadata:\n  name: app-headers\nspec: {}\n";
 
         await Assert.That(Judge(middleware)).HasSingleItem();
-        await Assert.That(Judge(otherName)).IsEmpty();
+        // B13: a workload's own Middleware of any name is refused, too (only the operator renders Middlewares).
+        await Assert.That(Judge(otherName)).HasSingleItem();
     }
 
     [Test]
@@ -297,6 +300,37 @@ internal class WorkloadTraefikBodyLimitTests
 
         await Assert.That(settings).IsNotNull();
         await Assert.That(settings!.MaxRequestBodyBytes).IsEqualTo(25L * 1024 * 1024);
+    }
+
+    [Test]
+    [Arguments("traefik.io/v1alpha1")]
+    [Arguments("traefik.containo.us/v1alpha1")]
+    public async Task B13_ATraefikObjectOtherThanAnIngressRoute_IsRefused(string apiVersion)
+    {
+        // Tyr T13: TLS passthrough on the workload's host is served as a TCP stream, where no HTTP middleware applies.
+        var tcp = $"apiVersion: {apiVersion}\nkind: IngressRouteTCP\nmetadata:\n  name: app\nspec:\n  entryPoints:\n    - websecure\n" +
+                  "  routes:\n    - match: HostSNI(`app.example.test`)\n      services:\n        - name: app\n          port: 443\n" +
+                  "  tls:\n    passthrough: true\n";
+        var udp = $"apiVersion: {apiVersion}\nkind: IngressRouteUDP\nmetadata:\n  name: app\nspec:\n  routes: []\n";
+        var tlsOption = $"apiVersion: {apiVersion}\nkind: TLSOption\nmetadata:\n  name: app\nspec: {{}}\n";
+        var transport = $"apiVersion: {apiVersion}\nkind: ServersTransport\nmetadata:\n  name: app\nspec: {{}}\n";
+        var service = $"apiVersion: {apiVersion}\nkind: TraefikService\nmetadata:\n  name: app\nspec: {{}}\n";
+        var middleware = $"apiVersion: {apiVersion}\nkind: Middleware\nmetadata:\n  name: strip\nspec: {{}}\n";
+        var route = $"apiVersion: {apiVersion}\nkind: IngressRoute\nmetadata:\n  name: app\nspec:\n  routes:\n" +
+                    "    - match: Host(`app.example.test`)\n      middlewares:\n        - name: " + Release + "-body-size\n";
+
+        foreach (var manifest in new[] { tcp, udp, tlsOption, transport, service, middleware })
+        {
+            await Assert.That(Judge(manifest)).HasSingleItem();
+        }
+
+        await Assert.That(Judge(tcp)[0]).Contains("IngressRouteTCP/app");
+        await Assert.That(Judge(route)).IsEmpty();
+        // The same kinds of another API group are no Traefik objects.
+        await Assert.That(Judge(tcp.Replace(apiVersion, "example.com/v1"))).IsEmpty();
+        // Nothing of it under ingress-nginx.
+        await Assert.That(WorkloadTraefikBodyLimit.Violations(new HelmRenderedRelease("1.0.0", tcp, []), null,
+            ReleaseNamespace, Release)).IsEmpty();
     }
 
     [Test]

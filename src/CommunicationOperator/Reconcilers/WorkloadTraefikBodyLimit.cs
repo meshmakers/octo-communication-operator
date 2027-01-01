@@ -25,14 +25,15 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///         </item>
 ///         <item>
 ///             the check of the dry-run render refuses any Ingress that does not reference it or uses another class, any
-///             IngressRoute route without it, any rendered Middleware of the name shape <c>*-body-size</c>, any Gateway
-///             API route, and every Ingress while the cluster sets no class.
+///             IngressRoute route without it, every other rendered Traefik object (IngressRouteTCP/UDP, Middleware,
+///             TLSOption, ServersTransport, ...), any Gateway API route, and every Ingress while the cluster sets no class.
 ///         </item>
 ///     </list>
 ///     Invariant: under Traefik no workload Ingress is served without the cluster's body limit, and no workload value can
-///     raise it - only <c>Operator:Ingress:BodySize</c> can. Nothing of it applies with ingress-nginx or while the HTTP
-///     activator is configured (<see cref="IngressOnDemandOptions.ActivatorService" />): then every workload Ingress runs on
-///     the class <c>octo-ondemand</c>, whose body size <see cref="WorkloadOnDemandIngress" /> pins.
+///     raise it - only <c>Operator:Ingress:BodySize</c> can. Nothing of it applies with ingress-nginx or while a valid HTTP
+///     activator setting is in force (<see cref="IngressOnDemandOptions.ActivatorService" />; a malformed one keeps the
+///     limit): then every workload Ingress the operator pins runs on the class <c>octo-ondemand</c>, whose body size
+///     <see cref="WorkloadOnDemandIngress" /> pins.
 /// </summary>
 public static class WorkloadTraefikBodyLimit
 {
@@ -244,31 +245,50 @@ public static class WorkloadTraefikBodyLimit
         var middlewareName = MiddlewareName(release);
         foreach (var obj in roots.SelectMany(RenderedManifestDocuments.CreatedObjects))
         {
-            switch (Scalar(obj, "kind")?.Trim())
+            var kind = Scalar(obj, "kind")?.Trim();
+            var apiVersion = Scalar(obj, "apiVersion");
+            if (kind == "Ingress")
             {
-                case "Ingress":
-                    violations.AddRange(IngressViolations(obj, settings, reference));
-                    break;
-                case "IngressRoute":
-                    violations.AddRange(IngressRouteViolations(obj, releaseNamespace, middlewareName));
-                    break;
-                // Any release's name, not only this one's: releases share the namespace, and a Middleware another
-                // release rendered under this suffix would be co-owned by its helm release (upgrade, uninstall).
-                case "Middleware" when IsTraefikApi(Scalar(obj, "apiVersion")) &&
-                                       Child(obj, "metadata") is YamlMappingNode metadata &&
-                                       Scalar(metadata, "name")?.Trim() is { } renderedName &&
-                                       renderedName.EndsWith(NameSuffix, StringComparison.OrdinalIgnoreCase):
-                    violations.Add($"{Shown(obj)} takes the name shape of the operator's body-size Middlewares (*{NameSuffix})");
-                    break;
-                // Tyr: a Gateway API route is served by Traefik's Gateway provider without the Middleware.
-                case { } kind when kind.EndsWith("Route", StringComparison.Ordinal) &&
-                                   IsGatewayApi(Scalar(obj, "apiVersion")):
-                    violations.Add($"{Shown(obj)} is a Gateway API route, which does not carry the body-size Middleware");
-                    break;
+                violations.AddRange(IngressViolations(obj, settings, reference));
+            }
+            else if (IsTraefikApi(apiVersion))
+            {
+                violations.AddRange(TraefikObjectViolations(obj, kind, releaseNamespace, middlewareName));
+            }
+            // Tyr: a Gateway API route is served by Traefik's Gateway provider without the Middleware.
+            else if (kind is not null && kind.EndsWith("Route", StringComparison.Ordinal) && IsGatewayApi(apiVersion))
+            {
+                violations.Add($"{Shown(obj)} is a Gateway API route, which does not carry the body-size Middleware");
             }
         }
 
         return violations;
+    }
+
+    /// <summary>
+    ///     A rendered Traefik object (<c>traefik.io</c>, <c>traefik.containo.us</c>): only an IngressRoute whose routes list
+    ///     the release's Middleware passes. Every other kind is refused: an IngressRouteTCP/UDP (TLS passthrough, raw TCP)
+    ///     is served without any HTTP middleware, and a rendered Middleware, TLSOption, ServersTransport or TraefikService
+    ///     is no workload's to set - the body limit comes only from the operator's own Middleware, which helm never renders.
+    /// </summary>
+    private static IEnumerable<string> TraefikObjectViolations(YamlMappingNode obj, string? kind, string releaseNamespace,
+        string middlewareName)
+    {
+        switch (kind)
+        {
+            case "IngressRoute":
+                return IngressRouteViolations(obj, releaseNamespace, middlewareName);
+            // Any release's name, not only this one's: releases share the namespace, and a Middleware another release
+            // rendered under this suffix would be co-owned by its helm release (upgrade, uninstall).
+            case "Middleware" when Child(obj, "metadata") is YamlMappingNode metadata &&
+                                   Scalar(metadata, "name")?.Trim() is { } renderedName &&
+                                   renderedName.EndsWith(NameSuffix, StringComparison.OrdinalIgnoreCase):
+                return [$"{Shown(obj)} takes the name shape of the operator's body-size Middlewares (*{NameSuffix})"];
+            case "Middleware":
+                return [$"{Shown(obj)} is a Middleware of the workload; under Traefik only the operator renders Middlewares"];
+            default:
+                return [$"{Shown(obj)} is a Traefik object other than IngressRoute, which is served without the body-size Middleware"];
+        }
     }
 
     private static IEnumerable<string> IngressViolations(YamlMappingNode ingress, Settings settings, string reference)
