@@ -222,6 +222,87 @@ internal class TraefikBodyLimitReconcilerTests : WorkloadReconcilerTestsBase
             .IsEqualTo(WorkloadReconciler.DesiredStateFingerprint(Dto(), nginxWithBodySize, null));
     }
 
+    // ---- Tyr's prod-1 condition 2: every operator-written Middleware streams responses and bounds memory ----
+
+    [Test]
+    public async Task TheAppliedMiddleware_StreamsResponses_AndBoundsMemory()
+    {
+        Options.Ingress.MemRequestBodySize = "64m";
+        DryRunRenders(Ingress());
+
+        await Reconciler.DeployAsync(Dto(), CancellationToken.None);
+
+        // 64m is above the 25m limit: capped at the limit.
+        await Gateway.Received(1).ApplyTraefikMiddlewareAsync(DeploymentSiteNamespace, MiddlewareName,
+            Arg.Is<object>(resource => MaxBytes(resource) == 25L * 1024 * 1024 &&
+                                       MemBytes(resource) == 25L * 1024 * 1024 && StreamsResponses(resource)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task AReconciliationOfAReleaseStampedBeforeTheChange_UpdatesTheExistingMiddleware()
+    {
+        // A release the F1 operator deployed carries a stamp without the stream part; the reconciliation after the
+        // upgrade must not skip, so server-side apply writes memRequestBodyBytes into the existing Middleware.
+        DryRunRenders(Ingress());
+        var dto = Dto() with { IsReconciliation = true };
+        Helm.GetLatestReleaseRevisionAsync(Release, DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(7, "deployed", WorkloadReconciler.DeployStampPrefix + "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"));
+
+        await Reconciler.DeployAsync(dto, CancellationToken.None);
+
+        await Gateway.Received(1).ApplyTraefikMiddlewareAsync(DeploymentSiteNamespace, MiddlewareName,
+            Arg.Is<object>(resource => MemBytes(resource) == 1024L * 1024 && StreamsResponses(resource)),
+            Arg.Any<CancellationToken>());
+        await Helm.ReceivedWithAnyArgs(1).UpgradeInstallAsync(default!, default!, default!, default!, default!,
+            default!, default, default, default);
+    }
+
+    [Test]
+    public async Task AReconciliationWithTheCurrentStamp_Skips_AndAChangedMemSizeDoesNot()
+    {
+        // Without secret values the stamp is the plain fingerprint (no per-process salted checksum).
+        DryRunRenders(Ingress());
+        var withoutSecrets = Dto() with { IsReconciliation = true, Values = [] };
+        var currentWithoutSecrets = WorkloadReconciler.DesiredStateFingerprint(withoutSecrets, Options, null);
+        Helm.GetLatestReleaseRevisionAsync(Release, DeploymentSiteNamespace, Arg.Any<CancellationToken>())
+            .Returns(new HelmReleaseRevision(8, "deployed", WorkloadReconciler.DeployStampPrefix + currentWithoutSecrets));
+
+        await Reconciler.DeployAsync(withoutSecrets, CancellationToken.None);
+        await Gateway.DidNotReceiveWithAnyArgs().ApplyTraefikMiddlewareAsync(default!, default!, default!, default);
+
+        Options.Ingress.MemRequestBodySize = "512k";
+        await Reconciler.DeployAsync(withoutSecrets, CancellationToken.None);
+
+        await Assert.That(WorkloadReconciler.DesiredStateFingerprint(withoutSecrets, Options, null))
+            .IsNotEqualTo(currentWithoutSecrets);
+        await Gateway.Received(1).ApplyTraefikMiddlewareAsync(DeploymentSiteNamespace, MiddlewareName,
+            Arg.Is<object>(resource => MemBytes(resource) == 512L * 1024 && StreamsResponses(resource)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task TheFingerprint_CarriesTheMemSize_OnlyUnderTraefik()
+    {
+        var traefik = WorkloadReconciler.DesiredStateFingerprint(Dto(), Options, null);
+        Options.Ingress.MemRequestBodySize = "2m";
+        var traefikOtherMem = WorkloadReconciler.DesiredStateFingerprint(Dto(), Options, null);
+        var nginx = new OperatorOptions
+        {
+            DeploymentSiteNamespace = DeploymentSiteNamespace,
+            Ingress = new IngressDefaultsOptions { ClassName = "nginx" },
+        };
+        var nginxWithMem = new OperatorOptions
+        {
+            DeploymentSiteNamespace = DeploymentSiteNamespace,
+            Ingress = new IngressDefaultsOptions { ClassName = "nginx", MemRequestBodySize = "2m" },
+        };
+
+        await Assert.That(traefikOtherMem).IsNotEqualTo(traefik);
+        await Assert.That(WorkloadReconciler.DesiredStateFingerprint(Dto(), nginx, null))
+            .IsEqualTo(WorkloadReconciler.DesiredStateFingerprint(Dto(), nginxWithMem, null));
+    }
+
     [Test]
     public async Task Undeploy_RemovesTheMiddleware()
     {
@@ -235,7 +316,14 @@ internal class TraefikBodyLimitReconcilerTests : WorkloadReconcilerTestsBase
             Arg.Any<CancellationToken>());
     }
 
-    private static long MaxBytes(object resource) =>
-        (long)((Dictionary<string, object>)((Dictionary<string, object>)((IDictionary<string, object>)resource)["spec"])
-            ["buffering"])["maxRequestBodyBytes"];
+    private static Dictionary<string, object> Buffering(object resource) =>
+        (Dictionary<string, object>)((Dictionary<string, object>)((IDictionary<string, object>)resource)["spec"])
+            ["buffering"];
+
+    private static long MaxBytes(object resource) => (long)Buffering(resource)["maxRequestBodyBytes"];
+
+    private static long MemBytes(object resource) => (long)Buffering(resource)["memRequestBodyBytes"];
+
+    private static bool StreamsResponses(object resource) =>
+        Buffering(resource).TryGetValue("disableResponseBuffer", out var value) && value is true;
 }

@@ -125,7 +125,8 @@ the `WorkloadReconciler` over the `helm` CLI.
         operator Secret and `helm upgrade`, the operator applies the Middleware
         `<release>-body-size` (`traefik.io/v1alpha1`, server-side apply:
         `buffering.maxRequestBodyBytes` = `Ingress.BodySize`, default `25m`,
-        `disableResponseBuffer: true`, annotation `kubernetes.io/ingress.class`
+        `memRequestBodyBytes` = `min(Ingress.MemRequestBodySize, limit)`, default
+        `1m`, `disableResponseBuffer: true`, annotation `kubernetes.io/ingress.class`
         = the cluster class), so it exists before the Ingress that references
         it. A refused write (no CRD, no RBAC on `middlewares.traefik.io`; a 403 names
         the namespace and the chart value `operator.ingress.middlewareNamespaces`) fails

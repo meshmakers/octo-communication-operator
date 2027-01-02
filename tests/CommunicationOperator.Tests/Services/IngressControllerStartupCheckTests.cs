@@ -88,6 +88,28 @@ internal class IngressControllerStartupCheckTests
         await Assert.That(warning.Message).DoesNotContain("9999mb");
     }
 
+    /// <summary>AB#10485 (Tyr prod-1 condition 2): a malformed in-memory size warns by name, never by value.</summary>
+    [Test]
+    [Arguments("12x")]
+    [Arguments("-5m")]
+    [Arguments("9999mb")]
+    public async Task Traefik_AMalformedMemRequestBodySize_WarnsWithoutTheValue(string mem)
+    {
+        var logger = new CapturingLogger<IngressControllerStartupCheck>();
+        var options = new OperatorOptions
+        {
+            Ingress = new IngressDefaultsOptions { ClassName = "traefik", Controller = "traefik", MemRequestBodySize = mem },
+        };
+        await new IngressControllerStartupCheck(Microsoft.Extensions.Options.Options.Create(options), logger)
+            .StartAsync(CancellationToken.None);
+
+        var warning = logger.Entries.Single(entry =>
+            entry.Message.Contains("MemRequestBodySize is no size such as 1m", StringComparison.Ordinal));
+        await Assert.That(warning.Level).IsEqualTo(LogLevel.Warning);
+        await Assert.That(warning.Message).Contains("at most 1m");
+        await Assert.That(warning.Message).DoesNotContain(mem);
+    }
+
     [Test]
     public async Task Traefik_WithoutAClassName_WarnsThatEveryWorkloadIngressIsRefused()
     {

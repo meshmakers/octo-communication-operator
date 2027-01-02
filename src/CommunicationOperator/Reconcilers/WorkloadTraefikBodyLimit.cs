@@ -16,7 +16,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///     <list type="bullet">
 ///         <item>
 ///             the operator writes a Traefik <c>Middleware</c> <c>{release}-body-size</c> into the release namespace
-///             (buffering with <c>maxRequestBodyBytes</c> = the cluster's body size and <c>disableResponseBuffer</c>),
+///             (buffering with <c>maxRequestBodyBytes</c> = the cluster's body size, <c>memRequestBodyBytes</c> =
+///             <c>min(Operator:Ingress:MemRequestBodySize, body size)</c> and <c>disableResponseBuffer: true</c>, so
+///             responses stream and a request body holds at most that much memory),
 ///             with the annotation <c>kubernetes.io/ingress.class</c>, before helm installs the Ingress;
 ///         </item>
 ///         <item>
@@ -30,7 +32,9 @@ namespace Meshmakers.Octo.Communication.Operator.Reconcilers;
 ///         </item>
 ///     </list>
 ///     Invariant: under Traefik no workload Ingress is served without the cluster's body limit, and no workload value can
-///     raise it - only <c>Operator:Ingress:BodySize</c> can. Nothing of it applies with ingress-nginx or while a valid HTTP
+///     raise it - only <c>Operator:Ingress:BodySize</c> can; every Middleware the operator writes streams responses
+///     (<c>disableResponseBuffer: true</c>) and keeps at most <c>memRequestBodyBytes</c> (never above the limit) of a
+///     request in memory. The Traefik CRDs must know both fields, or the API server prunes them silently. Nothing of it applies with ingress-nginx or while a valid HTTP
 ///     activator setting is in force (<see cref="IngressOnDemandOptions.ActivatorService" />; a malformed one keeps the
 ///     limit): then every workload Ingress the operator pins runs on the class <c>octo-ondemand</c>, whose body size
 ///     <see cref="WorkloadOnDemandIngress" /> pins.
@@ -67,11 +71,19 @@ public static class WorkloadTraefikBodyLimit
     private static readonly Regex Size = new("^([1-9][0-9]{0,5})([kmg]?)$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
+    /// <summary>The in-memory part of a buffered request body when the cluster configures none (Traefik's own default).</summary>
+    public const string DefaultMemRequestBodySize = "1m";
+
     /// <summary>The limit in force for the workloads of the cluster.</summary>
     /// <param name="BodySize">The size as configured, e.g. <c>25m</c>.</param>
     /// <param name="MaxRequestBodyBytes">The same in bytes.</param>
     /// <param name="IngressClass">The cluster's Ingress class, or <c>null</c> when it sets none.</param>
-    public sealed record Settings(string BodySize, long MaxRequestBodyBytes, string? IngressClass);
+    /// <param name="MemRequestBodyBytes">
+    ///     Bytes of a request body Traefik keeps in memory before it spills to a temporary file; never above
+    ///     <paramref name="MaxRequestBodyBytes" />.
+    /// </param>
+    public sealed record Settings(string BodySize, long MaxRequestBodyBytes, string? IngressClass,
+        long MemRequestBodyBytes);
 
     /// <summary>
     ///     The settings in force: <c>null</c> unless the controller is Traefik and the HTTP activator is not in force (a
@@ -90,7 +102,26 @@ public static class WorkloadTraefikBodyLimit
         var configured = ConfiguredBodySize(ingress);
         var bodySize = ParseBytes(configured) is null ? DefaultBodySize : configured!.Trim();
         var className = string.IsNullOrWhiteSpace(ingress.ClassName) ? null : ingress.ClassName.Trim();
-        return new Settings(bodySize, ParseBytes(bodySize)!.Value, className);
+        var maxBytes = ParseBytes(bodySize)!.Value;
+        // Fail closed: a malformed, 0 or negative in-memory size takes the default, and the value never exceeds the limit.
+        var memBytes = ParseBytes(ingress.MemRequestBodySize) ?? ParseBytes(DefaultMemRequestBodySize)!.Value;
+        return new Settings(bodySize, maxBytes, className, Math.Min(memBytes, maxBytes));
+    }
+
+    /// <summary>
+    ///     The malformed <see cref="IngressDefaultsOptions.MemRequestBodySize" /> setting (name only), or <c>null</c>. Only
+    ///     under Traefik without a working activator, like <see cref="Problem" />.
+    /// </summary>
+    public static string? MemProblem(IngressDefaultsOptions ingress)
+    {
+        if (ingress.ResolveController() != "traefik" || WorkloadOnDemandIngress.Resolve(ingress) is not null)
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(ingress.MemRequestBodySize) || ParseBytes(ingress.MemRequestBodySize) is not null
+            ? null
+            : "Operator:Ingress:MemRequestBodySize is no size such as 1m";
     }
 
     /// <summary>
@@ -218,6 +249,8 @@ public static class WorkloadTraefikBodyLimit
                 ["buffering"] = new Dictionary<string, object>
                 {
                     ["maxRequestBodyBytes"] = settings.MaxRequestBodyBytes,
+                    ["memRequestBodyBytes"] = settings.MemRequestBodyBytes,
+                    // Without it Traefik holds every response back until its end (downloads, SSE, SignalR).
                     ["disableResponseBuffer"] = true,
                 },
             },

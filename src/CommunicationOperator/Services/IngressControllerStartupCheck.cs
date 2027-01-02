@@ -64,6 +64,10 @@ public sealed class IngressControllerStartupCheck(
     public const string BodyLimitProblemMessage =
         "Ingress controller traefik (AB#10485): {Problem}; every workload Ingress is limited to {DefaultBodySize}";
 
+    /// <summary>The WARN line for a malformed in-memory request body size; the arguments name the setting and the size used.</summary>
+    public const string MemRequestBodyProblemMessage =
+        "Ingress controller traefik (AB#10485): {Problem}; every workload Middleware keeps at most {DefaultMemSize} (or the body limit, if lower) of a request body in memory";
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -95,6 +99,12 @@ public sealed class IngressControllerStartupCheck(
         if (Reconcilers.WorkloadTraefikBodyLimit.Problem(ingress) is { } bodyLimitProblem)
         {
             logger.LogWarning(BodyLimitProblemMessage, bodyLimitProblem, Reconcilers.WorkloadTraefikBodyLimit.DefaultBodySize);
+        }
+
+        if (Reconcilers.WorkloadTraefikBodyLimit.MemProblem(ingress) is { } memProblem)
+        {
+            logger.LogWarning(MemRequestBodyProblemMessage, memProblem,
+                Reconcilers.WorkloadTraefikBodyLimit.DefaultMemRequestBodySize);
         }
 
         if (Reconcilers.WorkloadTraefikBodyLimit.Resolve(ingress) is { IngressClass: null })

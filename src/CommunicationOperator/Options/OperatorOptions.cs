@@ -752,6 +752,14 @@ public class IngressDefaultsOptions
     public string? BodySize { get; set; }
 
     /// <summary>
+    /// Largest part of a workload request body Traefik's buffering Middleware keeps in memory; the rest goes to a temporary
+    /// file (AB#10485, Tyr's prod-1 condition 2). Same format as <see cref="BodySize"/>; empty is <c>1m</c>. The value
+    /// written is never above the body limit (<c>min(this, BodySize)</c>); a malformed value (also <c>0</c> or a negative
+    /// one) falls back to <c>1m</c> with a WARN at startup. Used only where <see cref="BodySize"/> is.
+    /// </summary>
+    public string? MemRequestBodySize { get; set; }
+
+    /// <summary>
     /// The HTTP activator under Traefik (AB#10485): with <see cref="ResolveController"/> = <c>traefik</c> and
     /// <see cref="IngressOnDemandOptions.ActivatorService"/> set, every workload Ingress runs on the dedicated class
     /// <c>octo-ondemand</c>, which Traefik serves through its ingress-nginx provider, with the activator as
