@@ -35,12 +35,13 @@ internal class WorkloadTraefikBodyLimitTests
     private const string Reference = ReleaseNamespace + "-" + Release + "-body-size@kubernetescrd";
 
     private static IngressDefaultsOptions Traefik(string? bodySize = null, string? annotationSize = null,
-        string? activator = null, string className = "traefik") => new()
+        string? activator = null, string className = "traefik", string? mem = null) => new()
     {
         ClassName = className,
         Controller = "traefik",
         ClusterIssuer = "letsencrypt",
         BodySize = bodySize,
+        MemRequestBodySize = mem,
         Annotations = annotationSize is null
             ? []
             : [new IngressAnnotationOption { Name = "nginx.ingress.kubernetes.io/proxy-body-size", Value = annotationSize }],
@@ -175,6 +176,82 @@ internal class WorkloadTraefikBodyLimitTests
             .IsEqualTo("traefik-internal");
         await Assert.That(buffering["maxRequestBodyBytes"]).IsEqualTo(5L * 1024 * 1024);
         await Assert.That(metadata.ContainsKey("ownerReferences")).IsFalse();
+    }
+
+    // ---- streamed responses and the in-memory part (Tyr's prod-1 condition 2) ----
+    // Invariant: every operator-written workload Middleware streams responses and bounds memory.
+    // S1: a MemRequestBodySize above the body limit is capped at the limit.
+    // S2: a MemRequestBodySize of 0, a negative or a malformed one fails closed to 1m (capped), with a startup problem.
+
+    private static Dictionary<string, object> Buffering(WorkloadTraefikBodyLimit.Settings settings) =>
+        (Dictionary<string, object>)((Dictionary<string, object>)WorkloadTraefikBodyLimit.MiddlewareResource(settings,
+            ReleaseNamespace, Release, new Dictionary<string, string>(), null)["spec"])["buffering"];
+
+    [Test]
+    public async Task Stream_DefaultsTo1MiInMemory_AndStreamsResponses()
+    {
+        var buffering = Buffering(Settings);
+
+        await Assert.That(Settings.MemRequestBodyBytes).IsEqualTo(1024L * 1024);
+        await Assert.That(buffering["memRequestBodyBytes"]).IsEqualTo(1024L * 1024);
+        await Assert.That((bool)buffering["disableResponseBuffer"]).IsTrue();
+        await Assert.That(buffering.Keys.Order(StringComparer.Ordinal).ToArray())
+            .IsEquivalentTo(new[] { "disableResponseBuffer", "maxRequestBodyBytes", "memRequestBodyBytes" });
+    }
+
+    [Test]
+    public async Task Stream_ACustomMemSizeBelowTheLimit_IsWritten()
+    {
+        var settings = WorkloadTraefikBodyLimit.Resolve(Traefik(bodySize: "25m", mem: "512k"))!;
+
+        await Assert.That(Buffering(settings)["memRequestBodyBytes"]).IsEqualTo(512L * 1024);
+        await Assert.That(WorkloadTraefikBodyLimit.MemProblem(Traefik(mem: "512k"))).IsNull();
+    }
+
+    [Test]
+    [Arguments("10m", "5m", 5L * 1024 * 1024)]
+    [Arguments("1g", "25m", 25L * 1024 * 1024)]
+    [Arguments(null, "512k", 512L * 1024)]
+    [Arguments("1m", "1m", 1024L * 1024)]
+    public async Task S1_AMemSizeAboveTheLimit_IsCappedAtTheLimit(string? mem, string bodySize, long expected)
+    {
+        var settings = WorkloadTraefikBodyLimit.Resolve(Traefik(bodySize: bodySize, mem: mem))!;
+        var buffering = Buffering(settings);
+
+        await Assert.That(buffering["memRequestBodyBytes"]).IsEqualTo(expected);
+        await Assert.That((long)buffering["memRequestBodyBytes"] <= (long)buffering["maxRequestBodyBytes"]).IsTrue();
+        await Assert.That((bool)buffering["disableResponseBuffer"]).IsTrue();
+    }
+
+    [Test]
+    [Arguments("0")]
+    [Arguments("-1")]
+    [Arguments("-1m")]
+    [Arguments("1mb")]
+    [Arguments("1t")]
+    [Arguments("9999999")]
+    [Arguments("unlimited")]
+    public async Task S2_AZeroNegativeOrMalformedMemSize_FailsClosedTo1Mi(string mem)
+    {
+        var options = Traefik(mem: mem);
+        var settings = WorkloadTraefikBodyLimit.Resolve(options)!;
+        var small = WorkloadTraefikBodyLimit.Resolve(Traefik(bodySize: "256k", mem: mem))!;
+
+        await Assert.That(settings.MemRequestBodyBytes).IsEqualTo(1024L * 1024);
+        await Assert.That(small.MemRequestBodyBytes).IsEqualTo(256L * 1024);
+        await Assert.That(settings.MaxRequestBodyBytes).IsEqualTo(25L * 1024 * 1024);
+        await Assert.That(WorkloadTraefikBodyLimit.MemProblem(options)).IsEqualTo(
+            "Operator:Ingress:MemRequestBodySize is no size such as 1m");
+    }
+
+    [Test]
+    public async Task Stream_NoMemProblemWithNginxOrTheActivator()
+    {
+        await Assert.That(WorkloadTraefikBodyLimit.MemProblem(new IngressDefaultsOptions { MemRequestBodySize = "x" }))
+            .IsNull();
+        await Assert.That(WorkloadTraefikBodyLimit.MemProblem(
+            Traefik(activator: "octo-mesh-communication-controller-services", mem: "x"))).IsNull();
+        await Assert.That(WorkloadTraefikBodyLimit.MemProblem(Traefik())).IsNull();
     }
 
     [Test]

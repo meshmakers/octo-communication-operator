@@ -357,6 +357,11 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
             setPart += "\n--bodylimit--\n" + bodyLimit.MaxRequestBodyBytes.ToString(CultureInfo.InvariantCulture) + "\n" +
                        bodyLimit.IngressClass + "\n" + WorkloadTraefikBodyLimit.MiddlewareName(
                            ReleaseName(workload.TenantId, workload.WorkloadRtId));
+            // AB#10485 (Tyr prod-1 condition 2): the in-memory part and the streamed response of the Middleware. Part of the
+            // desired state, so a reconciliation after the upgrade does not skip and server-side apply updates every
+            // existing Middleware once.
+            setPart += "\n--bodylimit-stream--\nmemRequestBodyBytes=" +
+                       bodyLimit.MemRequestBodyBytes.ToString(CultureInfo.InvariantCulture) + "\ndisableResponseBuffer=true";
         }
 
         // Absent without secret values, so a workload without secrets keeps its fingerprint across this change.
@@ -1065,8 +1070,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
 
         _logger.LogInformation(
-            "Traefik body limit: Middleware '{Middleware}' in namespace '{Namespace}' limits release '{Release}' to {BodySize}",
-            name, ns, release, bodyLimit.BodySize);
+            "Traefik body limit: Middleware '{Middleware}' in namespace '{Namespace}' limits release '{Release}' to {BodySize} ({MemRequestBodyBytes} bytes in memory, responses streamed)",
+            name, ns, release, bodyLimit.BodySize, bodyLimit.MemRequestBodyBytes);
     }
 
     private void RefuseMissingBodyLimit(IReadOnlyList<string> violations, WorkloadDeployedDto workload, string release)
