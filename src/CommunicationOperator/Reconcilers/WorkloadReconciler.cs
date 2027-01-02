@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using k8s.Autorest;
 using k8s.Models;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Operator.Common;
@@ -348,6 +350,15 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                        string.Join("\n", onDemand.PinnedAnnotations.Select(entry => entry.Key + "=" + entry.Value));
         }
 
+        // AB#10485 (Tyr F1): the body-size Middleware and its pinned reference; absent with ingress-nginx and while a valid
+        // activator setting is in force, so those clusters keep every fingerprint. A Traefik cluster redeploys each workload once.
+        if (WorkloadTraefikBodyLimit.Resolve(options.Ingress) is { } bodyLimit)
+        {
+            setPart += "\n--bodylimit--\n" + bodyLimit.MaxRequestBodyBytes.ToString(CultureInfo.InvariantCulture) + "\n" +
+                       bodyLimit.IngressClass + "\n" + WorkloadTraefikBodyLimit.MiddlewareName(
+                           ReleaseName(workload.TenantId, workload.WorkloadRtId));
+        }
+
         // Absent without secret values, so a workload without secrets keeps its fingerprint across this change.
         if (secretsChecksum is not null)
         {
@@ -595,6 +606,14 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 var onDemand = WorkloadOnDemandIngress.Resolve(_options.Ingress);
                 var onDemandFile = Path.Combine(tempDir, "values-ondemand.yaml");
                 await ApplyOnDemandPinAsync(valuesFiles, onDemandFile, onDemand, chartArchive, deployToken);
+
+                // AB#10485 (Tyr F1): under Traefik without the activator, the operator's own values file comes after every
+                // workload layer and pins the router.middlewares annotation to the release's body-size Middleware; the
+                // body-limit check below refuses every Ingress that does not carry it.
+                var bodyLimit = WorkloadTraefikBodyLimit.Resolve(_options.Ingress);
+                var bodyLimitFile = Path.Combine(tempDir, WorkloadTraefikBodyLimit.ValuesFileName);
+                await ApplyBodyLimitPinAsync(valuesFiles, bodyLimitFile, bodyLimit, ns, release, chartArchive,
+                    deployToken);
                 var rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                     chartVersion, ns, valuesFiles, setValues, deployToken);
 
@@ -614,6 +633,8 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                     chartVersion = workload.ChartVersion;
                     chartArchive = await _helm.PullAsync(chartRef, chartVersion, tempDir, deployToken);
                     await ApplyOnDemandPinAsync(valuesFiles, onDemandFile, onDemand, chartArchive, deployToken);
+                    await ApplyBodyLimitPinAsync(valuesFiles, bodyLimitFile, bodyLimit, ns, release, chartArchive,
+                        deployToken);
                     rendered = await _helm.UpgradeInstallDryRunAsync(release, chartArchive,
                         chartVersion, ns, valuesFiles, setValues, deployToken);
                 }
@@ -633,6 +654,12 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // is never a workload's. For every release: no Endpoints or EndpointSlice, and no other release's
                 // app.kubernetes.io/instance value (O10, O11).
                 RefuseOnDemandIngress(WorkloadOnDemandIngress.Violations(rendered, onDemand, ns, release), workload, release);
+
+                // AB#10485 (Tyr F1): under Traefik without the activator, every Ingress uses the cluster's class and
+                // references the release's body-size Middleware, every IngressRoute route lists it, and no object takes
+                // its name.
+                RefuseMissingBodyLimit(WorkloadTraefikBodyLimit.Violations(rendered, bodyLimit, ns, release), workload,
+                    release);
 
                 // AB#11118: an agent host shares the site namespace with other releases and their Secrets; it may only
                 // reference its own (always enforced, before any Secret is written or helm installs anything).
@@ -717,6 +744,10 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
                 // propagates without manual intervention. When no secret-flagged overrides exist, ensure any
                 // leftover secret from a previous deploy is removed. Cluster secrets go into a Secret of a new
                 // name instead, because the installed release, which nobody judged, can name the fixed one.
+                // AB#10485 (Tyr F1): the Middleware exists before helm installs the Ingress that references it (Traefik
+                // logs "middleware does not exist" otherwise). A refused write (no CRD, no RBAC) fails the deploy.
+                await ApplyBodyLimitMiddlewareAsync(bodyLimit, ns, release, workload, ownerReference, deployToken);
+
                 var earlierSecretNames = await _secretCleanup.FindEarlierAsync(ns, release,
                     new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),
                     secretName, deployToken);
@@ -954,6 +985,111 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
 
         await File.WriteAllTextAsync(onDemandFile, pinned, cancellationToken);
         valuesFiles.Add(onDemandFile);
+    }
+
+    /// <summary>
+    ///     Writes the operator's body-size values file (AB#10485, Tyr F1) for the pulled archive and keeps it the last values
+    ///     file, or drops it when nothing is pinned (not Traefik, activator configured, or a chart without an ingress
+    ///     section).
+    /// </summary>
+    private async Task ApplyBodyLimitPinAsync(List<string> valuesFiles, string bodyLimitFile,
+        WorkloadTraefikBodyLimit.Settings? bodyLimit, string ns, string release, string chartArchive,
+        CancellationToken cancellationToken)
+    {
+        valuesFiles.Remove(bodyLimitFile);
+        if (bodyLimit is null)
+        {
+            return;
+        }
+
+        var pinned = WorkloadTraefikBodyLimit.PinnedValuesYaml(bodyLimit, ns, release,
+            await _helm.ShowValuesAsync(chartArchive, cancellationToken));
+        if (pinned is null)
+        {
+            return;
+        }
+
+        await File.WriteAllTextAsync(bodyLimitFile, pinned, cancellationToken);
+        valuesFiles.Add(bodyLimitFile);
+    }
+
+    /// <summary>
+    ///     Applies the release's body-size Middleware (AB#10485, Tyr F1) under Traefik without the activator. A refused
+    ///     write fails the deploy with <see cref="WorkloadTraefikBodyLimitException" />, before the operator Secret and the
+    ///     real install, so no workload is installed without its limit.
+    /// </summary>
+    private async Task ApplyBodyLimitMiddlewareAsync(WorkloadTraefikBodyLimit.Settings? bodyLimit, string ns,
+        string release, WorkloadDeployedDto workload, V1OwnerReference? ownerReference,
+        CancellationToken cancellationToken)
+    {
+        if (bodyLimit is null)
+        {
+            return;
+        }
+
+        var name = WorkloadTraefikBodyLimit.MiddlewareName(release);
+        var resource = WorkloadTraefikBodyLimit.MiddlewareResource(bodyLimit, ns, release,
+            new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId).Labels, ownerReference);
+        try
+        {
+            await _gateway.ApplyTraefikMiddlewareAsync(ns, name, resource, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode == HttpStatusCode.Forbidden)
+        {
+            // AB#10485 F2: the chart grants middlewares.traefik.io only by a Role in the deployment site namespace and
+            // in each namespace of operator.ingress.middlewareNamespaces, never cluster-wide.
+            _logger.LogError(ex,
+                "Traefik body limit: writing the Middleware '{Middleware}' of release '{Release}' in namespace '{Namespace}' was forbidden; the deploy is refused",
+                name, release, ns);
+            throw new WorkloadTraefikBodyLimitException(
+                $"The Traefik body-size Middleware '{name}' of '{workload.WorkloadName}' could not be written: the " +
+                $"API server refused writing middlewares.traefik.io in namespace '{ns}' (403 Forbidden), so the " +
+                "workload is not deployed without its request body limit. The likely cause is missing RBAC: add the " +
+                "namespace to the chart value operator.ingress.middlewareNamespaces of the " +
+                "octo-mesh-communication-operator chart (an admission policy or quota can also answer 403).");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Traefik body limit: the Middleware '{Middleware}' of release '{Release}' in namespace '{Namespace}' could not be written; the deploy is refused",
+                name, release, ns);
+            throw new WorkloadTraefikBodyLimitException(
+                $"The Traefik body-size Middleware '{name}' of '{workload.WorkloadName}' could not be written in " +
+                $"namespace '{ns}' ({ex.GetType().Name}), so the workload is not deployed without its request body " +
+                "limit. The operator needs get, create, patch and delete on middlewares.traefik.io in the workload " +
+                "namespace (octo-mesh-communication-operator chart RBAC) and the Traefik CRDs installed.");
+        }
+
+        _logger.LogInformation(
+            "Traefik body limit: Middleware '{Middleware}' in namespace '{Namespace}' limits release '{Release}' to {BodySize}",
+            name, ns, release, bodyLimit.BodySize);
+    }
+
+    private void RefuseMissingBodyLimit(IReadOnlyList<string> violations, WorkloadDeployedDto workload, string release)
+    {
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        var violationText = OperatorSecretName.Redact(string.Join("; ", violations.Take(10)));
+        if (violations.Count > 10)
+        {
+            violationText += $"; and {violations.Count - 10} more";
+        }
+
+        _logger.LogError(
+            "Workload Traefik body limit: workload '{WorkloadName}' (rtId {WorkloadRtId}, tenant '{TenantId}', release '{Release}') was refused - {Violations}",
+            workload.WorkloadName, workload.WorkloadRtId.ToString(), workload.TenantId, release, violationText);
+        throw new WorkloadTraefikBodyLimitException(
+            $"The Traefik body-limit check refused the deploy of '{workload.WorkloadName}': {violationText}. Under " +
+            "Traefik every workload Ingress uses the cluster's Ingress class and keeps the operator's " +
+            $"{WorkloadTraefikBodyLimit.RouterMiddlewaresAnnotation} (from ingress.annotations), and every IngressRoute " +
+            "route lists the release's body-size Middleware; the limit is set only by Operator:Ingress:BodySize.");
     }
 
     private void RefuseOnDemandIngress(IReadOnlyList<string> violations, WorkloadDeployedDto workload, string release)
@@ -1577,6 +1713,27 @@ public sealed class WorkloadReconciler : IWorkloadReconciler
         }
 
         await _helm.UninstallAsync(release, ns, cancellationToken);
+
+        // AB#10485 (Tyr F1): the release's body-size Middleware goes with it (after the Ingress that referenced it).
+        // Best effort: a Middleware left behind limits nothing that still exists.
+        if (WorkloadTraefikBodyLimit.Resolve(_options.Ingress) is not null)
+        {
+            var middleware = WorkloadTraefikBodyLimit.MiddlewareName(release);
+            try
+            {
+                await _gateway.DeleteTraefikMiddlewareAsync(ns, middleware, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Release '{Release}' is uninstalled, but its Traefik Middleware '{Middleware}' in namespace '{Namespace}' could not be removed",
+                    release, middleware, ns);
+            }
+        }
 
         var secretNames = await _secretCleanup.FindEarlierAsync(ns, release,
             new OperatorSecretOwner(workload.TenantId, workload.WorkloadRtId),

@@ -135,4 +135,17 @@ public interface IDeploymentSiteKubernetesGateway
     /// no ServiceAccount, such as a developer's kubeconfig.
     /// </summary>
     Task<string?> GetOwnServiceAccountAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates or updates the Traefik <c>Middleware</c> (<c>traefik.io/v1alpha1</c>) <paramref name="name"/> in
+    /// <paramref name="namespace"/> by server-side apply with the operator's field manager (AB#10485). Throws when the API
+    /// server refuses it (no CRD, no RBAC), so no workload is installed without it.
+    /// </summary>
+    Task ApplyTraefikMiddlewareAsync(string @namespace, string name, object resource,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes the Traefik <c>Middleware</c> <paramref name="name"/>; <c>false</c> when it does not exist (AB#10485).
+    /// </summary>
+    Task<bool> DeleteTraefikMiddlewareAsync(string @namespace, string name, CancellationToken cancellationToken = default);
 }

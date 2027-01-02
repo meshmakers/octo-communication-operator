@@ -20,7 +20,11 @@ namespace Meshmakers.Octo.Communication.Operator.Services;
 ///         <item>
 ///             with Traefik, one WARN when an <c>Operator:Ingress:OnDemand</c> value is malformed (the activator is then
 ///             off and every <c>octo-ondemand</c> Ingress is refused), else one INFO when the activator runs on the class
-///             <c>octo-ondemand</c>.
+///             <c>octo-ondemand</c>;
+///         </item>
+///         <item>
+///             with Traefik and no working activator, one WARN when the body size is malformed (the default applies) and
+///             one when <c>Operator:Ingress:ClassName</c> is empty (every workload Ingress is refused).
 ///         </item>
 ///     </list>
 ///     The lines carry annotation names only, never values.
@@ -52,6 +56,14 @@ public sealed class IngressControllerStartupCheck(
     public const string OnDemandActiveMessage =
         "Ingress controller traefik (AB#10485): the HTTP activator runs on the Ingress class octo-ondemand for every workload";
 
+    /// <summary>The WARN line when Operator:Ingress:ClassName is empty under Traefik (every workload Ingress is refused).</summary>
+    public const string BodyLimitNoClassMessage =
+        "Ingress controller traefik (AB#10485): Operator:Ingress:ClassName is not set, so every workload Ingress is refused until it is";
+
+    /// <summary>The WARN line for a malformed body size; the arguments name the setting and the size used instead.</summary>
+    public const string BodyLimitProblemMessage =
+        "Ingress controller traefik (AB#10485): {Problem}; every workload Ingress is limited to {DefaultBodySize}";
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -78,6 +90,16 @@ public sealed class IngressControllerStartupCheck(
         else if (onDemandActive)
         {
             logger.LogInformation("{Message}", OnDemandActiveMessage);
+        }
+
+        if (Reconcilers.WorkloadTraefikBodyLimit.Problem(ingress) is { } bodyLimitProblem)
+        {
+            logger.LogWarning(BodyLimitProblemMessage, bodyLimitProblem, Reconcilers.WorkloadTraefikBodyLimit.DefaultBodySize);
+        }
+
+        if (Reconcilers.WorkloadTraefikBodyLimit.Resolve(ingress) is { IngressClass: null })
+        {
+            logger.LogWarning("{Message}", BodyLimitNoClassMessage);
         }
 
         var dropped = ingress.Annotations

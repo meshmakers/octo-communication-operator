@@ -740,6 +740,18 @@ public class IngressDefaultsOptions
     public List<IngressAnnotationOption> Annotations { get; set; } = [];
 
     /// <summary>
+    /// Largest request body of a workload Ingress under Traefik (AB#10485, Tyr's F1), as nginx writes it: digits with an
+    /// optional unit <c>k</c>, <c>m</c> or <c>g</c> (1024-based), e.g. <c>25m</c>. Empty takes the value of the
+    /// <c>nginx.ingress.kubernetes.io/proxy-body-size</c> entry of <see cref="Annotations"/>, and without one
+    /// <c>25m</c>; a malformed value (also <c>0</c>) falls back to <c>25m</c> with a WARN at startup. The operator writes a
+    /// Traefik buffering Middleware per workload with this limit and references it from every workload Ingress
+    /// (<see cref="Reconcilers.WorkloadTraefikBodyLimit"/>); no workload value can raise it. Not used with ingress-nginx
+    /// or while a valid <see cref="IngressOnDemandOptions.ActivatorService"/> setting is in force (a malformed one keeps
+    /// the limit).
+    /// </summary>
+    public string? BodySize { get; set; }
+
+    /// <summary>
     /// The HTTP activator under Traefik (AB#10485): with <see cref="ResolveController"/> = <c>traefik</c> and
     /// <see cref="IngressOnDemandOptions.ActivatorService"/> set, every workload Ingress runs on the dedicated class
     /// <c>octo-ondemand</c>, which Traefik serves through its ingress-nginx provider, with the activator as
